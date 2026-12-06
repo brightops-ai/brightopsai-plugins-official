@@ -188,6 +188,9 @@ rather than numbered.
   tree scan on pull requests and `main`.
 - `t3-code` plugin (0.1.0): `restart` and `1password-secrets` skills for the
   T3 Code desktop app on macOS.
+- `print-audit` plugin (0.1.0): cross-harness `print-audit` skill for 3D
+  printability, Bambu Studio two-pass CLI probing, FDM anisotropic statics,
+  expected `%` delta fix tables, and an offline Three.js 3D viewer.
 
 ## [2026-09-05] - Plugin READMEs
 

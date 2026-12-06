@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Print Audit — 3D Printability &amp; Statics Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23121820'/%3E%3Cpath d='M16 5L27 11v10l-11 6L5 21V11z' fill='none' stroke='%2358a6ff' stroke-width='2.4'/%3E%3Cpath d='M16 17v10M5 11l11 6 11-6' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <!-- PRINT_AUDIT_HEAD_INJECT -->
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">DFM + STATICS</span>
+      <h1 id="report-title">Print Audit Workbench</h1>
+    </div>
+    <div class="meta-pills" id="meta-pills"></div>
+  </header>
+
+  <section id="compare-ribbon" class="compare-ribbon hidden"></section>
+
+  <main class="workspace">
+    <section class="viewport-column">
+      <div class="overlay-toolbar">
+        <div class="toolbar-group">
+          <label class="toolbar-label" for="focus-select">Focus:</label>
+          <select id="focus-select" class="select-sm" aria-label="Focus plate or part"></select>
+          <label class="chip-toggle" title="Color downward faces orange (>60° overhang) and red (>75° overhang)">
+            <input type="checkbox" id="toggle-overhang" checked>
+            <span class="swatch-pair"><i class="swatch" style="background:#f0883e"></i><i class="swatch" style="background:#ff4d4f"></i></span>Overhangs
+          </label>
+          <label class="chip-toggle" title="Show clickable 3D pins on floating islands, cantilevers, and warnings">
+            <input type="checkbox" id="toggle-pins" checked>
+            <span class="swatch-pair"><i class="swatch" style="background:#ff4d4f"></i><i class="swatch" style="background:#f0883e"></i></span>Pins
+          </label>
+          <label class="chip-toggle" title="Highlight Z=0 build-plate contact footprint in cyan">
+            <input type="checkbox" id="toggle-bed" checked>
+            <i class="swatch" style="background:#22d3ee"></i>Bed
+          </label>
+          <label class="chip-toggle" title="Show local magenta wireframe cross-sections at structural bottlenecks">
+            <input type="checkbox" id="toggle-necks">
+            <i class="swatch" style="background:#ff47b6"></i>Necks
+          </label>
+        </div>
+
+        <div class="toolbar-group">
+          <div class="cam-btn-group" role="group" aria-label="Camera presets">
+            <button type="button" class="btn btn-xs" data-cam="iso" title="Isometric 3D view">Iso</button>
+            <button type="button" class="btn btn-xs" data-cam="top" title="Top-down view (+Z)">Top</button>
+            <button type="button" class="btn btn-xs" data-cam="bottom" title="Underside view (-Z) for bed contact &amp; overhangs">Bottom</button>
+            <button type="button" class="btn btn-xs" data-cam="front" title="Front elevation (-Y)">Front</button>
+            <button type="button" class="btn btn-xs" data-cam="right" title="Right side elevation (+X)">Right</button>
+            <button type="button" class="btn btn-xs" id="btn-reset-cam" title="Reset camera framing">Reset</button>
+          </div>
+          <div class="cam-btn-group" id="compare-view-controls" style="display:none;">
+            <button type="button" class="btn btn-xs active" id="btn-mode-sidebyside">Side-by-Side</button>
+            <button type="button" class="btn btn-xs" id="btn-mode-ghost">Ghost Overlay</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvases-wrap" id="canvases-wrap">
+        <div class="canvas-pane" id="pane-primary">
+          <div class="pane-badge" id="badge-primary">3D Model (Z-Up Millimeters)</div>
+          <canvas id="canvas-primary"></canvas>
+        </div>
+        <div class="canvas-pane hidden" id="pane-secondary">
+          <div class="pane-badge badge-after" id="badge-secondary">After Redesign</div>
+          <canvas id="canvas-secondary"></canvas>
+        </div>
+
+        <div class="viewport-legend" id="viewport-legend"></div>
+        <div id="pin-tooltip" class="pin-tooltip hidden"></div>
+      </div>
+
+      <div class="split-preview-bar" id="split-preview-bar">
+        <div class="split-row">
+          <label class="chip-toggle split-master-toggle">
+            <input type="checkbox" id="toggle-split-preview">
+            <strong>Split &amp; Snap-Together Preview</strong>
+          </label>
+          <select id="split-proposal-select" class="select-split" aria-label="Split plane proposal"></select>
+          <label class="slider-label">
+            Cut Pos (<span id="split-pos-val">0.0</span> mm)
+            <input type="range" id="split-pos-slider" min="0" max="50" step="0.2" value="15" disabled>
+          </label>
+          <button type="button" class="btn btn-xs" id="btn-reset-cut" title="Snap cut plane back to recommended position" disabled>Reset Cut</button>
+          <label class="slider-label">
+            Lift Upper (<span id="split-explode-val">18</span> mm)
+            <input type="range" id="split-explode-slider" min="0" max="45" step="1" value="18" disabled>
+          </label>
+        </div>
+        <div id="split-joinery-spec" class="split-spec hidden"></div>
+      </div>
+    </section>
+
+    <aside class="inspector-column">
+      <div class="panel findings-panel">
+        <div class="panel-header">
+          <div class="panel-title-row">
+            <h2>Diagnostic Findings</h2>
+            <span class="count-pill" id="findings-count">0</span>
+          </div>
+          <div class="findings-controls">
+            <label class="scope-toggle" title="Filter findings to the plate or part currently focused in the 3D viewport">
+              <input type="checkbox" id="filter-focused-plate" checked>
+              Focused Plate
+            </label>
+            <div class="sev-pills" id="findings-sev-filters" role="group" aria-label="Filter by severity">
+              <button type="button" class="sev-pill active" data-sev="all">All</button>
+              <button type="button" class="sev-pill" data-sev="high">High</button>
+              <button type="button" class="sev-pill" data-sev="medium">Med</button>
+            </div>
+          </div>
+        </div>
+        <div id="findings-list" class="findings-list"></div>
+      </div>
+
+      <div class="panel recs-panel">
+        <div class="panel-header">
+          <div>
+            <h2>What-If Fixes &amp; Expected % Deltas</h2>
+            <div class="support-baseline-note" id="support-baseline-note"></div>
+          </div>
+          <div class="action-btns">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-copy-prompt">Copy Action Prompt</button>
+            <button type="button" class="btn btn-accent btn-sm" id="btn-save-plan">Save Fix Plan</button>
+          </div>
+        </div>
+
+        <div class="combined-summary" id="combined-summary"></div>
+
+        <div id="handoff-drawer" class="handoff-drawer hidden">
+          <div class="handoff-header">
+            <strong id="handoff-title">Agent Action Prompt Ready</strong>
+            <button type="button" class="btn-close" id="btn-close-handoff" aria-label="Close">&times;</button>
+          </div>
+          <textarea id="handoff-textarea" class="handoff-textarea" rows="3" readonly></textarea>
+        </div>
+
+        <div class="table-scroll">
+          <table class="delta-table">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Option</th>
+                <th title="Expected % change in bending stiffness (EI)">Rigid</th>
+                <th title="Expected % change in interlayer Z-bond fracture strength">Z-Str</th>
+                <th title="Expected % change in flex/snap strain safety margin">Snap</th>
+                <th title="Expected change in sacrificial support filament">Supp</th>
+                <th title="Expected % and gram change in total filament">Fil</th>
+                <th title="Expected % and minute change in total print duration">Time</th>
+                <th title="Expected exterior surface finish impact">Surf</th>
+              </tr>
+            </thead>
+            <tbody id="recs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="save-toast" class="save-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/vendor/three-bundle.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

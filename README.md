@@ -24,6 +24,7 @@
 | **[adversarial-review](plugins/adversarial-review)** | 1.5.0 | Use Grok (`grok.com`) as an adversarial reviewer to stress-test plans, designs, and working documents via Playwright browser automation. |
 | **[brightops-ai-skills](plugins/brightops-ai-skills)** | 1.5.2 | BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, and auditing a repo and dev setup for agent blast radius. |
 | **[t3-code](plugins/t3-code)** | 0.1.0 | Operate the T3 Code desktop app from inside its own agent threads: restart it without losing other threads' work, and give every session 1Password secrets through a service account and op:// references. |
+| **[print-audit](plugins/print-audit)** | 0.1.0 | Audit 3D print models (.3mf, .stl, .obj) for FDM printability, Bambu Studio slicer warnings, floating islands, overhangs, and anisotropic statics, with quantified % delta fix tables and a local 3D viewer. |
 
 Install commands, namespaced invoke names, prerequisites, data directories, and
 uninstall behaviour are in each plugin's `README.md` (linked under Plugin
@@ -99,6 +100,13 @@ v2.1.196+. See [plugins/brightops-ai-skills/README.md](plugins/brightops-ai-skil
 Restart the T3 Code desktop app from inside a thread without losing other
 threads' work, and give every session 1Password secrets (macOS only).
 See [plugins/t3-code/README.md](plugins/t3-code/README.md).
+
+### print-audit
+
+Cross-harness 3D printability, Bambu Studio two-pass slicer probing, and FDM
+anisotropic statics with quantified `%` delta fix tables and an offline Three.js
+3D viewer.
+See [plugins/print-audit/README.md](plugins/print-audit/README.md).
 
 ## Contributing
 
