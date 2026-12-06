@@ -151,10 +151,18 @@ rather than numbered.
 
 ### Added
 
-- `.gemini/config.yaml` and `.gemini/styleguide.md`: configure Gemini Code
-  Assist pull-request summaries and reviews (`MEDIUM` severity floor, 10-comment
-  cap, lockfile/cache/fixture `ignore_patterns`, and a review guide aligned with
-  `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `.gitleaks.toml`).
+- `.gemini/config.yaml`, `.gemini/styleguide.md`, `scripts/gemini_gate.py`,
+  `.github/workflows/gemini-review-trigger.yml` and
+  `.github/workflows/gemini-gate.yml`: configure Gemini Code Assist
+  pull-request summaries and reviews (`MEDIUM` severity floor, 10-comment cap,
+  lockfile/cache/fixture `ignore_patterns`, repo-specific review guide) plus a
+  default-branch review and approval gate backed by a dedicated private GitHub
+  App in the `main`-locked `gemini-gate` environment. The gate matches
+  `gemini-code-assist[bot]` by numeric Bot ID (`176961590`), auto-approves
+  clean same-repo pull requests on the exact head commit, withholds automatic
+  approval on control-plane or unreviewed paths, and pairs with required
+  check-run and review-thread-resolution rules in the `main` ruleset
+  (`scripts/tests/test_gemini_gate.py`).
 - `scripts/test-support/`: a sandbox guard that every test suite loads before
   its first test (`sandbox-guard.bash` for bats, `sandbox_guard.py` for the
   Python suites). It points `HOME` at a fresh temp directory, defaults
