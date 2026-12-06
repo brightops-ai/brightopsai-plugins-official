@@ -53,7 +53,57 @@ def make_handler(report_dir: Path, viewer_root: Path) -> type[BaseHTTPRequestHan
             raw = json.dumps(obj, indent=2).encode("utf-8")
             self._send_bytes(status, "application/json; charset=utf-8", raw)
 
+        def _bound_port(self) -> int:
+            return int(self.server.server_address[1])
+
+        def _allowed_hosts(self) -> set[str]:
+            port = self._bound_port()
+            hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            if port == 80:
+                hosts.update({"127.0.0.1", "localhost", "[::1]"})
+            return hosts
+
+        def _allowed_origins(self) -> set[str]:
+            port = self._bound_port()
+            origins = {
+                f"http://127.0.0.1:{port}",
+                f"http://localhost:{port}",
+                f"http://[::1]:{port}",
+            }
+            if port == 80:
+                origins.update({"http://127.0.0.1", "http://localhost", "http://[::1]"})
+            return origins
+
+        def _validate_request_security(self) -> bool:
+            raw_host = (self.headers.get("Host") or "").strip().lower()
+            if raw_host not in self._allowed_hosts():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Forbidden Host header (loopback Host and bound port required)"},
+                )
+                return False
+
+            raw_origin = self.headers.get("Origin")
+            if raw_origin is not None and raw_origin.strip().lower() not in self._allowed_origins():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Forbidden Origin header (same-origin loopback required)"},
+                )
+                return False
+
+            sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_site and sec_site not in ("same-origin", "none"):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Cross-site requests are not permitted"},
+                )
+                return False
+
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if not self._validate_request_security():
+                return
             parsed = urlparse(self.path)
             route = parsed.path
 
@@ -122,9 +172,20 @@ def make_handler(report_dir: Path, viewer_root: Path) -> type[BaseHTTPRequestHan
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {route}"})
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._validate_request_security():
+                return
             parsed = urlparse(self.path)
             if parsed.path != "/api/export-plan":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown POST route: {parsed.path}"})
+                return
+
+            raw_ctype = self.headers.get("Content-Type") or ""
+            media_type = raw_ctype.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"error": "Content-Type must be application/json"},
+                )
                 return
 
             try:

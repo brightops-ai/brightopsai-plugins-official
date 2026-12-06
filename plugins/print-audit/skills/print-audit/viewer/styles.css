@@ -516,6 +516,12 @@ body {
   border-color: var(--accent);
 }
 
+.finding-card:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+  background: var(--bg-hover);
+}
+
 .finding-card.sev-critical { border-left-color: var(--red); }
 .finding-card.sev-high { border-left-color: var(--amber); }
 .finding-card.sev-medium { border-left-color: var(--sky); }

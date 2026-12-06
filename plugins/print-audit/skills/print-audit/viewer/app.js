@@ -17,8 +17,9 @@
     report: null,
     geometries: {}, // meshId -> BufferGeometry
     compareMode: "sidebyside", // "sidebyside" | "ghost"
-    focusTarget: "all", // "all" | "plate:<id>" | "part:<name>"
+    focusTarget: "all", // "all" | "plate:<id>" | "part:<part_id>"
     focusBeforeSplit: null,
+    findingsDataset: "before", // "before" | "after"
     findingSevFilter: "all", // "all" | "high" | "medium"
     filterFocusedPlate: true,
     overlays: {
@@ -34,6 +35,7 @@
       explodeMm: 18.0,
     },
     selectedRecIds: new Set(),
+    selectedFindingDataset: null,
     selectedFindingId: null,
     selectedGroupSiblingIds: new Set(),
     duplicateCycleMap: new Map(), // groupKey -> current index
@@ -127,6 +129,44 @@
     return g;
   }
 
+  function getDefaultDatasetRole() {
+    return state.report && state.report.mode === "compare" && state.report.after
+      ? "after"
+      : "before";
+  }
+
+  function getDatasetByRole(role) {
+    if (!state.report) return null;
+    if (role === "before") return state.report.baseline;
+    if (role === "after" && state.report.after) return state.report.after;
+    return state.report.after || state.report.baseline;
+  }
+
+  function getPartKey(pr) {
+    return pr.part_id || pr.mesh_id || pr.name;
+  }
+
+  function buildPartDisplayLabels(parts) {
+    const counts = new Map();
+    for (const p of parts || []) {
+      counts.set(p.name, (counts.get(p.name) || 0) + 1);
+    }
+    const seen = new Map();
+    const labels = new Map();
+    for (const p of parts || []) {
+      const key = getPartKey(p);
+      const total = counts.get(p.name) || 1;
+      if (total > 1) {
+        const idx = (seen.get(p.name) || 0) + 1;
+        seen.set(p.name, idx);
+        labels.set(key, `${p.name} (#${idx}, P${p.plate_id || 1})`);
+      } else {
+        labels.set(key, p.name);
+      }
+    }
+    return labels;
+  }
+
   function isPartInFocus(pr) {
     const ft = state.focusTarget || "all";
     if (ft === "all") return true;
@@ -135,7 +175,8 @@
       return Number(pr.plate_id) === pid;
     }
     if (ft.startsWith("part:")) {
-      return pr.name === ft.slice(5);
+      const wanted = ft.slice(5);
+      return pr.part_id ? pr.part_id === wanted : pr.name === wanted;
     }
     return true;
   }
@@ -148,7 +189,16 @@
       return Number(f.plate_id) === pid;
     }
     if (ft.startsWith("part:")) {
-      return f.part_name === ft.slice(5);
+      const wanted = ft.slice(5);
+      if (f.part_id) {
+        const extraIds =
+          f.metrics && Array.isArray(f.metrics.part_ids) ? f.metrics.part_ids : [];
+        return f.part_id === wanted || extraIds.includes(wanted);
+      }
+      if (f.part_id === null) {
+        return false;
+      }
+      return f.part_name === wanted;
     }
     return true;
   }
@@ -162,8 +212,9 @@
   }
 
   function setupFocusControls() {
-    const active = state.report.after || state.report.baseline;
+    const active = getDatasetByRole(state.findingsDataset || getDefaultDatasetRole());
     const parts = (active && active.parts) || [];
+    const partLabels = buildPartDisplayLabels(parts);
     const sel = document.getElementById("focus-select");
     sel.innerHTML = "";
 
@@ -201,9 +252,10 @@
       const grp = document.createElement("optgroup");
       grp.label = "Individual Parts";
       for (const p of parts) {
+        const key = getPartKey(p);
         const opt = document.createElement("option");
-        opt.value = `part:${p.name}`;
-        opt.textContent = p.name;
+        opt.value = `part:${key}`;
+        opt.textContent = partLabels.get(key) || p.name;
         grp.appendChild(opt);
       }
       sel.appendChild(grp);
@@ -215,20 +267,23 @@
     }
 
     sel.value = state.focusTarget;
-    sel.addEventListener("change", (ev) => {
-      state.focusTarget = ev.target.value || "all";
-      const fpCb = document.getElementById("filter-focused-plate");
-      if (state.focusTarget !== "all" && fpCb) {
-        state.filterFocusedPlate = true;
-        fpCb.checked = true;
-      }
-      renderFindingsList();
-      rebuildViewports();
-      frameCameraToBounds(state.primaryView);
-      if (state.secondaryView) {
-        syncTwinViewport(state.primaryView, state.secondaryView);
-      }
-    });
+    if (!sel.dataset.boundChange) {
+      sel.dataset.boundChange = "1";
+      sel.addEventListener("change", (ev) => {
+        state.focusTarget = ev.target.value || "all";
+        const fpCb = document.getElementById("filter-focused-plate");
+        if (state.focusTarget !== "all" && fpCb) {
+          state.filterFocusedPlate = true;
+          fpCb.checked = true;
+        }
+        renderFindingsList();
+        rebuildViewports();
+        frameCameraToBounds(state.primaryView);
+        if (state.secondaryView) {
+          syncTwinViewport(state.primaryView, state.secondaryView);
+        }
+      });
+    }
   }
 
   function renderViewportLegend() {
@@ -246,11 +301,11 @@
         `<span class="legend-item"><i class="swatch" style="background:#22d3ee"></i>Bed Z=0</span>`
       );
     }
-    const active = state.report && (state.report.after || state.report.baseline);
+    const selDataset = getDatasetByRole(state.selectedFindingDataset || getDefaultDatasetRole());
     const selectedIsNeck =
-      active &&
+      selDataset &&
       state.selectedFindingId &&
-      (active.findings || []).some(
+      (selDataset.findings || []).some(
         (f) => f.id === state.selectedFindingId && f.category === "structural_neck"
       );
     if (state.overlays.necks || selectedIsNeck) {
@@ -402,9 +457,24 @@
   }
 
   function clearGroup(grp) {
+    const sharedGeoms = new Set(Object.values(state.geometries));
     while (grp.children.length > 0) {
-      const ch = grp.children.pop();
+      const ch = grp.children[grp.children.length - 1];
       grp.remove(ch);
+      ch.traverse((obj) => {
+        if (obj.geometry && !sharedGeoms.has(obj.geometry)) {
+          obj.geometry.dispose();
+        }
+        if (obj.material) {
+          if (Array.isArray(obj.material)) {
+            for (const m of obj.material) {
+              if (m && typeof m.dispose === "function") m.dispose();
+            }
+          } else if (typeof obj.material.dispose === "function") {
+            obj.material.dispose();
+          }
+        }
+      });
     }
   }
 
@@ -437,7 +507,9 @@
       grid.position.set(pc.x, pc.y, gz);
       view.plateGridsGroup.add(grid);
 
-      const borderGeom = new THREE.EdgesGeometry(new THREE.PlaneGeometry(256, 256));
+      const tmpPlatePlane = new THREE.PlaneGeometry(256, 256);
+      const borderGeom = new THREE.EdgesGeometry(tmpPlatePlane);
+      tmpPlatePlane.dispose();
       const border = new THREE.LineSegments(
         borderGeom,
         new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32 })
@@ -457,15 +529,18 @@
     }
   }
 
-  function populateViewportScene(view, targetData, roleFilter, ghostBeforeData) {
+  function populateViewportScene(view, targetData, roleFilter, ghostBeforeData, datasetRole) {
     clearGroup(view.modelGroup);
     clearGroup(view.overlayGroup);
     view.clickableMarkers.length = 0;
 
+    const sceneRole = datasetRole || (roleFilter === "after_" ? "after" : "before");
     const overallBox = new THREE.Box3();
     const allParts = (targetData && targetData.parts) || [];
+    const partsById = new Map();
     const partsByName = new Map();
     for (const pr of allParts) {
+      partsById.set(getPartKey(pr), pr);
       partsByName.set(pr.name, pr);
     }
 
@@ -504,9 +579,13 @@
         state.overlays.bed
       );
 
-      // Strictly scope clipping & explosion to prop.part_name ONLY!
+      // Strictly scope clipping & explosion to the single targeted part/instance ID!
       const isTargetSplitPart =
-        splitActive && activeSplitProp && pr.name === activeSplitProp.part_name;
+        splitActive &&
+        activeSplitProp &&
+        (activeSplitProp.part_id
+          ? pr.part_id === activeSplitProp.part_id
+          : pr.name === activeSplitProp.part_name);
 
       if (isTargetSplitPart && splitVec) {
         const posMm = state.splitPreview.positionMm;
@@ -627,146 +706,168 @@
       view.overlayGroup.add(planeMesh);
     }
 
-    // Diagnostic 3D pins (dual-pass X-ray + always-visible selected marker/neck!)
+    // Diagnostic 3D pins (dual-pass X-ray + dataset-scoped selection!)
     const pinRadius = Math.max(1.0, Math.min(2.6, Math.max(size.x, size.y, size.z) * 0.018));
-    for (const f of targetData.findings || []) {
-      if (!isFindingInFocus(f)) continue;
+    const findingsSources = [{ role: sceneRole, data: targetData }];
+    if (ghostBeforeData && state.findingsDataset === "before") {
+      findingsSources.push({ role: "before", data: ghostBeforeData });
+    }
 
-      const isSelected =
-        f.id === state.selectedFindingId || state.selectedGroupSiblingIds.has(f.id);
-
-      // Hide unselected pins cleanly during exploded Split Preview so pins never float in the gap
-      if (splitActive && !isSelected) continue;
-
-      const [fx, fy, fz] = f.location_mm || [0, 0, 0];
-      const isNeck = f.category === "structural_neck";
-      const isIslandOrCant =
-        f.category === "floating_island" ||
-        f.category === "cantilever" ||
-        f.category === "overhang";
-
-      // Always render the selected finding even when its global overlay checkbox is unchecked!
-      if (!isSelected) {
-        if (isNeck && !state.overlays.necks) continue;
-        if (isIslandOrCant && !state.overlays.pins) continue;
-        if (!isNeck && !isIslandOrCant && !state.overlays.pins) continue;
+    for (const src of findingsSources) {
+      if (ghostBeforeData && src.role !== state.findingsDataset) continue;
+      const srcPartsById = new Map();
+      const srcPartsByName = new Map();
+      for (const p of src.data.parts || []) {
+        srcPartsById.set(getPartKey(p), p);
+        srcPartsByName.set(p.name, p);
       }
 
-      const colorHex = isSelected
-        ? 0x22d3ee
-        : f.category === "floating_island" || f.severity === "critical"
-        ? 0xff4d4f
-        : isNeck
-        ? 0xff47b6
-        : f.severity === "high"
-        ? 0xf0883e
-        : 0x38bdf8;
+      for (const f of src.data.findings || []) {
+        if (!isFindingInFocus(f)) continue;
 
-      const markerUserData = {
-        findingId: f.id,
-        title: stripPartSuffix(f.title, f.part_name),
-        sevLabel: SEV_SHORT[f.severity] || "INFO",
-        location: [fx, fy, fz],
-      };
+        const isSelected =
+          state.selectedFindingDataset === src.role &&
+          (f.id === state.selectedFindingId || state.selectedGroupSiblingIds.has(f.id));
 
-      // Pass 1: Solid depth-tested sphere
-      const coreSphere = new THREE.Mesh(
-        new THREE.SphereGeometry(isSelected ? pinRadius * 1.35 : pinRadius, 16, 16),
-        new THREE.MeshBasicMaterial({ color: colorHex })
-      );
-      coreSphere.position.set(fx, fy, fz);
-      coreSphere.renderOrder = 2;
-      coreSphere.userData = markerUserData;
-      view.overlayGroup.add(coreSphere);
-      view.clickableMarkers.push(coreSphere);
+        // Hide unselected pins cleanly during exploded Split Preview so pins never float in the gap
+        if (splitActive && !isSelected) continue;
 
-      // Pass 2: X-ray depthTest:false halo so interior pins (e.g. cabin roof / chassis) remain visible & clickable
-      const xrayHalo = new THREE.Mesh(
-        new THREE.SphereGeometry(isSelected ? pinRadius * 1.75 : pinRadius * 1.25, 16, 16),
-        new THREE.MeshBasicMaterial({
-          color: colorHex,
-          transparent: true,
-          opacity: isSelected ? 0.48 : 0.34,
-          depthTest: false,
-          depthWrite: false,
-        })
-      );
-      xrayHalo.position.set(fx, fy, fz);
-      xrayHalo.renderOrder = 10;
-      xrayHalo.userData = markerUserData;
-      view.overlayGroup.add(xrayHalo);
-      view.clickableMarkers.push(xrayHalo);
+        const [fx, fy, fz] = f.location_mm || [0, 0, 0];
+        const isNeck = f.category === "structural_neck";
+        const isIslandOrCant =
+          f.category === "floating_island" ||
+          f.category === "cantilever" ||
+          f.category === "overhang";
 
-      // Selected marker bright white/cyan X-ray ring
-      if (isSelected) {
-        const selRing = new THREE.Mesh(
-          new THREE.RingGeometry(pinRadius * 2.0, pinRadius * 2.75, 28),
+        // Always render the selected finding even when its global overlay checkbox is unchecked!
+        if (!isSelected) {
+          if (isNeck && !state.overlays.necks) continue;
+          if (isIslandOrCant && !state.overlays.pins) continue;
+          if (!isNeck && !isIslandOrCant && !state.overlays.pins) continue;
+        }
+
+        const colorHex = isSelected
+          ? 0x22d3ee
+          : f.category === "floating_island" || f.severity === "critical"
+          ? 0xff4d4f
+          : isNeck
+          ? 0xff47b6
+          : f.severity === "high"
+          ? 0xf0883e
+          : 0x38bdf8;
+
+        const markerUserData = {
+          findingId: f.id,
+          datasetRole: src.role,
+          title: stripPartSuffix(f.title, f.part_name),
+          sevLabel: SEV_SHORT[f.severity] || "INFO",
+          location: [fx, fy, fz],
+        };
+
+        // Pass 1: Solid depth-tested sphere
+        const coreSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(isSelected ? pinRadius * 1.35 : pinRadius, 16, 16),
+          new THREE.MeshBasicMaterial({ color: colorHex })
+        );
+        coreSphere.position.set(fx, fy, fz);
+        coreSphere.renderOrder = 2;
+        coreSphere.userData = markerUserData;
+        view.overlayGroup.add(coreSphere);
+        view.clickableMarkers.push(coreSphere);
+
+        // Pass 2: X-ray depthTest:false halo so interior pins remain visible & clickable
+        const xrayHalo = new THREE.Mesh(
+          new THREE.SphereGeometry(isSelected ? pinRadius * 1.75 : pinRadius * 1.25, 16, 16),
           new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            side: THREE.DoubleSide,
+            color: colorHex,
             transparent: true,
-            opacity: 0.92,
+            opacity: isSelected ? 0.48 : 0.34,
             depthTest: false,
             depthWrite: false,
           })
         );
-        selRing.position.set(fx, fy, fz);
-        selRing.renderOrder = 12;
-        view.overlayGroup.add(selRing);
-      }
+        xrayHalo.position.set(fx, fy, fz);
+        xrayHalo.renderOrder = 10;
+        xrayHalo.userData = markerUserData;
+        view.overlayGroup.add(xrayHalo);
+        view.clickableMarkers.push(xrayHalo);
 
-      const stemH = Math.max(0.5, fz - Math.min(0, overallBox.min.z));
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(pinRadius * 0.12, pinRadius * 0.12, stemH, 8),
-        new THREE.MeshBasicMaterial({
-          color: colorHex,
-          transparent: true,
-          opacity: isSelected ? 0.85 : 0.45,
-        })
-      );
-      stem.rotation.x = Math.PI / 2;
-      stem.position.set(fx, fy, fz - stemH * 0.5);
-      view.overlayGroup.add(stem);
+        // Selected marker bright white/cyan X-ray ring
+        if (isSelected) {
+          const selRing = new THREE.Mesh(
+            new THREE.RingGeometry(pinRadius * 2.0, pinRadius * 2.75, 28),
+            new THREE.MeshBasicMaterial({
+              color: 0xffffff,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.92,
+              depthTest: false,
+              depthWrite: false,
+            })
+          );
+          selRing.position.set(fx, fy, fz);
+          selRing.renderOrder = 12;
+          view.overlayGroup.add(selRing);
+        }
 
-      if (isNeck && (state.overlays.necks || isSelected)) {
-        const partRef = partsByName.get(f.part_name);
-        const ext = (partRef && partRef.topology && partRef.topology.extents_mm) || [24, 24, 24];
-        const ax = (f.metrics && f.metrics.axis) || "Z";
-        const rawU =
-          (f.metrics && f.metrics.span_u_mm) || (ax === "X" ? ext[1] : ext[0]) * 0.55;
-        const rawV =
-          (f.metrics && f.metrics.span_v_mm) || (ax === "Z" ? ext[1] : ext[2]) * 0.55;
-        const wSpan = Math.min(42, Math.max(8, rawU * 1.15));
-        const hSpan = Math.min(42, Math.max(8, rawV * 1.15));
-
-        const neckGeom = new THREE.PlaneGeometry(wSpan, hSpan);
-        const neckGroup = new THREE.Group();
-        const fillMesh = new THREE.Mesh(
-          neckGeom,
+        const stemH = Math.max(0.5, fz - Math.min(0, overallBox.min.z));
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(pinRadius * 0.12, pinRadius * 0.12, stemH, 8),
           new THREE.MeshBasicMaterial({
-            color: 0xff47b6,
+            color: colorHex,
             transparent: true,
-            opacity: isSelected ? 0.14 : 0.08,
-            side: THREE.DoubleSide,
-            depthWrite: false,
+            opacity: isSelected ? 0.85 : 0.45,
           })
         );
-        const outline = new THREE.LineSegments(
-          new THREE.EdgesGeometry(neckGeom),
-          new THREE.LineBasicMaterial({
-            color: isSelected ? 0xffffff : 0xff47b6,
-            transparent: true,
-            opacity: 0.92,
-            depthTest: !isSelected,
-          })
-        );
-        outline.renderOrder = 11;
-        neckGroup.add(fillMesh);
-        neckGroup.add(outline);
-        if (ax === "X") neckGroup.rotation.y = Math.PI / 2;
-        else if (ax === "Y") neckGroup.rotation.x = Math.PI / 2;
-        neckGroup.position.set(fx, fy, fz);
-        view.overlayGroup.add(neckGroup);
+        stem.rotation.x = Math.PI / 2;
+        stem.position.set(fx, fy, fz - stemH * 0.5);
+        view.overlayGroup.add(stem);
+
+        if (isNeck && (state.overlays.necks || isSelected)) {
+          const partRef =
+            (f.part_id && srcPartsById.get(f.part_id)) ||
+            srcPartsByName.get(f.part_name) ||
+            partsById.get(f.part_id) ||
+            partsByName.get(f.part_name);
+          const ext =
+            (partRef && partRef.topology && partRef.topology.extents_mm) || [24, 24, 24];
+          const ax = (f.metrics && f.metrics.axis) || "Z";
+          const rawU =
+            (f.metrics && f.metrics.span_u_mm) || (ax === "X" ? ext[1] : ext[0]) * 0.55;
+          const rawV =
+            (f.metrics && f.metrics.span_v_mm) || (ax === "Z" ? ext[1] : ext[2]) * 0.55;
+          const wSpan = Math.min(42, Math.max(8, rawU * 1.15));
+          const hSpan = Math.min(42, Math.max(8, rawV * 1.15));
+
+          const neckGeom = new THREE.PlaneGeometry(wSpan, hSpan);
+          const neckGroup = new THREE.Group();
+          const fillMesh = new THREE.Mesh(
+            neckGeom,
+            new THREE.MeshBasicMaterial({
+              color: 0xff47b6,
+              transparent: true,
+              opacity: isSelected ? 0.14 : 0.08,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          const outline = new THREE.LineSegments(
+            new THREE.EdgesGeometry(neckGeom),
+            new THREE.LineBasicMaterial({
+              color: isSelected ? 0xffffff : 0xff47b6,
+              transparent: true,
+              opacity: 0.92,
+              depthTest: !isSelected,
+            })
+          );
+          outline.renderOrder = 11;
+          neckGroup.add(fillMesh);
+          neckGroup.add(outline);
+          if (ax === "X") neckGroup.rotation.y = Math.PI / 2;
+          else if (ax === "Y") neckGroup.rotation.x = Math.PI / 2;
+          neckGroup.position.set(fx, fy, fz);
+          view.overlayGroup.add(neckGroup);
+        }
       }
     }
 
@@ -833,11 +934,15 @@
     state.syncingControls = false;
   }
 
-  function flyCameraTo(x, y, z) {
-    const view =
-      state.report.mode === "compare" && state.compareMode === "sidebyside" && state.secondaryView
-        ? state.secondaryView
-        : state.primaryView;
+  function flyCameraTo(x, y, z, datasetRole) {
+    let view = state.primaryView;
+    if (
+      state.report.mode === "compare" &&
+      state.compareMode === "sidebyside" &&
+      state.secondaryView
+    ) {
+      view = datasetRole === "before" ? state.primaryView : state.secondaryView;
+    }
     if (!view) return;
 
     const boxSize = new THREE.Vector3();
@@ -881,7 +986,11 @@
       const topPx = Math.max(8, ev.clientY - wrapRect.top - 10);
       tip.style.left = `${leftPx}px`;
       tip.style.top = `${topPx}px`;
-      tip.innerHTML = `<strong>[${escapeHtml(ud.findingId)} • ${escapeHtml(ud.sevLabel)}]</strong>${escapeHtml(ud.title)}<br><span>Click pin to inspect</span>`;
+      const rolePrefix =
+        state.report && state.report.mode === "compare"
+          ? `${ud.datasetRole === "before" ? "Before" : "After"} • `
+          : "";
+      tip.innerHTML = `<strong>[${escapeHtml(rolePrefix + ud.findingId)} • ${escapeHtml(ud.sevLabel)}]</strong>${escapeHtml(ud.title)}<br><span>Click pin to inspect</span>`;
       tip.classList.remove("hidden");
     } else {
       view.canvas.style.cursor = "";
@@ -900,8 +1009,8 @@
     raycaster.setFromCamera(ndc, view.camera);
     const hits = raycaster.intersectObjects(view.clickableMarkers, false);
     if (hits.length > 0) {
-      const fid = hits[0].object.userData.findingId;
-      if (fid) selectFindingById(fid, true);
+      const ud = hits[0].object.userData || {};
+      if (ud.findingId) selectFindingById(ud.findingId, true, null, ud.datasetRole);
     }
   }
 
@@ -1020,7 +1129,9 @@
       const axisIdx = prop.axis === "X" ? 0 : prop.axis === "Y" ? 1 : 2;
       let lo = 0;
       let hi = 50;
-      const matchedPart = (targetData.parts || []).find((pt) => pt.name === prop.part_name);
+      const matchedPart = (targetData.parts || []).find((pt) =>
+        prop.part_id ? pt.part_id === prop.part_id : pt.name === prop.part_name
+      );
       const boundParts = matchedPart ? [matchedPart] : targetData.parts || [];
       if (boundParts.length) {
         lo = Math.min(...boundParts.map((pt) => pt.topology.bbox_min_mm[axisIdx]));
@@ -1036,8 +1147,9 @@
 
     const focusTargetSplitPart = (prop) => {
       const focusSel = document.getElementById("focus-select");
-      if (!prop || !prop.part_name || !focusSel) return;
-      const partOptVal = `part:${prop.part_name}`;
+      const targetKey = prop && (prop.part_id || prop.part_name);
+      if (!targetKey || !focusSel) return;
+      const partOptVal = `part:${targetKey}`;
       if (Array.from(focusSel.options).some((o) => o.value === partOptVal)) {
         state.focusTarget = partOptVal;
         focusSel.value = partOptVal;
@@ -1104,15 +1216,28 @@
     });
   }
 
+  function syncDatasetFilterPills() {
+    const grp = document.getElementById("findings-dataset-filters");
+    if (!grp) return;
+    const isCompare = Boolean(state.report && state.report.mode === "compare" && state.report.after);
+    grp.classList.toggle("hidden", !isCompare);
+    for (const btn of grp.querySelectorAll("[data-ds]")) {
+      btn.classList.toggle("active", btn.dataset.ds === state.findingsDataset);
+    }
+  }
+
   function highlightRecRowsForActiveFinding() {
-    const active = state.report && (state.report.after || state.report.baseline);
+    const recsRole = getDefaultDatasetRole();
+    const active = getDatasetByRole(recsRole);
     const recsById = new Map(((active && active.recommendations) || []).map((r) => [r.id, r]));
+    const sameDataset = state.selectedFindingDataset === recsRole;
     for (const tr of document.querySelectorAll("#recs-tbody tr")) {
       const cb = tr.querySelector("input[type='checkbox']");
       const rec = cb && recsById.get(cb.dataset.recId);
       const targets = (rec && rec.target_findings) || [];
       const matches = Boolean(
-        state.selectedFindingId &&
+        sameDataset &&
+          state.selectedFindingId &&
           (targets.includes(state.selectedFindingId) ||
             Array.from(state.selectedGroupSiblingIds).some((sid) => targets.includes(sid)))
       );
@@ -1120,13 +1245,21 @@
     }
   }
 
-  function selectFindingById(findingId, scrollIntoView, siblingIds) {
+  function selectFindingById(findingId, scrollIntoView, siblingIds, datasetRole) {
+    const role = datasetRole || state.findingsDataset || getDefaultDatasetRole();
+    const dataset = getDatasetByRole(role);
+    if (!dataset) return;
+    const found = (dataset.findings || []).find((f) => f.id === findingId);
+    if (!found || !found.location_mm) return;
+
+    state.selectedFindingDataset = role;
     state.selectedFindingId = findingId;
     state.selectedGroupSiblingIds = new Set(siblingIds || [findingId]);
 
-    const active = state.report.after || state.report.baseline;
-    const found = (active.findings || []).find((f) => f.id === findingId);
-    if (!found || !found.location_mm) return;
+    if (state.findingsDataset !== role) {
+      state.findingsDataset = role;
+      syncDatasetFilterPills();
+    }
 
     let switchedPlate = false;
     if (!isFindingInFocus(found)) {
@@ -1160,12 +1293,12 @@
 
     if (scrollIntoView) {
       const cardEl = document.querySelector(
-        `.finding-card[data-group-ids*="${findingId}"]`
+        `.finding-card[data-dataset-role="${role}"][data-group-ids*="${findingId}"]`
       );
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
-    flyCameraTo(found.location_mm[0], found.location_mm[1], found.location_mm[2]);
+    flyCameraTo(found.location_mm[0], found.location_mm[1], found.location_mm[2], role);
   }
 
   function matchesSeverityFilter(f) {
@@ -1178,13 +1311,14 @@
     return true;
   }
 
-  function groupNearDuplicateFindings(findings) {
+  function groupNearDuplicateFindings(findings, datasetRole) {
     const groups = [];
     const byKey = new Map();
     for (const f of findings) {
       const zBucket = f.location_mm ? (Math.round(f.location_mm[2] * 4) / 4).toFixed(2) : "0";
       const baseTitle = stripPartSuffix(f.title, f.part_name);
-      const key = `${f.plate_id}|${f.part_name}|${f.category}|${baseTitle}|${zBucket}`;
+      const partKey = f.part_id || f.part_name;
+      const key = `${datasetRole}|${f.plate_id}|${partKey}|${f.category}|${baseTitle}|${zBucket}`;
       if (byKey.has(key)) {
         byKey.get(key).siblings.push(f);
       } else {
@@ -1197,12 +1331,14 @@
   }
 
   function renderFindingsList() {
-    const active = state.report.after || state.report.baseline;
-    const allFindings = active.findings || [];
+    const role = state.findingsDataset || getDefaultDatasetRole();
+    const dataset = getDatasetByRole(role);
+    const allFindings = (dataset && dataset.findings) || [];
+    const partLabels = buildPartDisplayLabels((dataset && dataset.parts) || []);
     const filtered = allFindings.filter(
       (f) => (!state.filterFocusedPlate || isFindingInFocus(f)) && matchesSeverityFilter(f)
     );
-    const grouped = groupNearDuplicateFindings(filtered);
+    const grouped = groupNearDuplicateFindings(filtered, role);
 
     const isFiltered = filtered.length !== allFindings.length;
     document.getElementById("findings-count").textContent = isFiltered
@@ -1210,6 +1346,7 @@
       : String(allFindings.length);
 
     const list = document.getElementById("findings-list");
+    const hadKeyboardFocus = Boolean(document.activeElement && list.contains(document.activeElement));
     list.innerHTML = "";
 
     if (!grouped.length) {
@@ -1222,18 +1359,24 @@
       const curIdx = (state.duplicateCycleMap.get(grp.key) || 0) % sibs.length;
       const f = sibs[curIdx];
       const allIds = sibs.map((s) => s.id);
-      const isSelected = allIds.includes(state.selectedFindingId);
+      const isSelected =
+        state.selectedFindingDataset === role && allIds.includes(state.selectedFindingId);
 
       const card = document.createElement("div");
       card.className = `finding-card sev-${f.severity}` + (isSelected ? " selected" : "");
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      card.dataset.datasetRole = role;
       card.dataset.findingId = f.id;
       card.dataset.groupIds = allIds.join(",");
 
       const [x, y, z] = f.location_mm || [0, 0, 0];
       const sevLabel = SEV_SHORT[f.severity] || "INFO";
+      const partDisplay = (f.part_id && partLabels.get(f.part_id)) || f.part_name;
       const dupHtml =
         sibs.length > 1
-          ? `<span class="dup-badge" title="Grouped symmetric/duplicate findings (${allIds.join(", ")}) — click repeatedly to cycle coordinates">&times;${sibs.length}</span>`
+          ? `<span class="dup-badge" title="Grouped symmetric/duplicate findings (${allIds.join(", ")}) — click or press Enter/Space repeatedly to cycle coordinates">&times;${sibs.length}</span>`
           : "";
       const idLabel = sibs.length > 1 ? `${f.id} (${curIdx + 1}/${sibs.length})` : f.id;
 
@@ -1241,7 +1384,7 @@
         <div class="finding-meta-row">
           <div class="finding-badges">
             <span class="sev-badge sev-badge-${escapeHtml(f.severity)}">${escapeHtml(sevLabel)}</span>
-            <span class="part-pill" title="${escapeHtml(f.part_name)}">${escapeHtml(f.part_name)}</span>
+            <span class="part-pill" title="${escapeHtml(partDisplay)}">${escapeHtml(partDisplay)}</span>
             ${dupHtml}
           </div>
           <span class="finding-coord">P${escapeHtml(f.plate_id)} (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)})</span>
@@ -1250,17 +1393,30 @@
         <div class="finding-detail">${formatInlineCode(f.detail)}</div>
       `;
 
-      card.addEventListener("click", () => {
+      const activateCard = () => {
         let nextIdx = curIdx;
         if (isSelected && sibs.length > 1) {
           nextIdx = (curIdx + 1) % sibs.length;
           state.duplicateCycleMap.set(grp.key, nextIdx);
         }
         const chosen = sibs[nextIdx];
-        selectFindingById(chosen.id, false, allIds);
+        selectFindingById(chosen.id, false, allIds, role);
+      };
+
+      card.addEventListener("click", activateCard);
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          activateCard();
+        }
       });
 
       list.appendChild(card);
+    }
+
+    if (hadKeyboardFocus && state.selectedFindingId) {
+      const selCard = list.querySelector(".finding-card.selected");
+      if (selCard) selCard.focus({ preventScroll: true });
     }
   }
 
@@ -1499,11 +1655,12 @@
         ? `<span class="info-icon" title="${escapeHtml(prettifyUnits(r.assumptions))}">&#9432;</span>`
         : "";
 
+      const cleanTitle = prettifyUnits(r.title);
       tr.innerHTML = `
-        <td><input type="checkbox" data-rec-id="${escapeHtml(r.id)}" ${checked ? "checked" : ""}></td>
+        <td><input type="checkbox" data-rec-id="${escapeHtml(r.id)}" aria-label="${escapeHtml(`Select fix: ${cleanTitle}`)}" ${checked ? "checked" : ""}></td>
         <td>
           <span class="rec-cat">${escapeHtml(r.category)}</span>
-          <strong>${escapeHtml(prettifyUnits(r.title))}</strong>${infoHtml}
+          <strong>${escapeHtml(cleanTitle)}</strong>${infoHtml}
           <span class="rec-sub">${formatInlineCode(r.action_summary)}</span>
           ${targetChipsHtml}
         </td>
@@ -1544,7 +1701,7 @@
         chipBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           const fid = chipBtn.dataset.jumpFinding;
-          if (fid) selectFindingById(fid, true);
+          if (fid) selectFindingById(fid, true, null, getDefaultDatasetRole());
         });
       }
 
@@ -1646,17 +1803,17 @@
         secPane.classList.remove("hidden");
         badgePri.textContent = `Before: ${rep.baseline.label} — ${focusTxt}`;
         document.getElementById("badge-secondary").textContent = `After: ${rep.after.label} — ${focusTxt}`;
-        populateViewportScene(state.primaryView, rep.baseline, "before_", null);
-        populateViewportScene(state.secondaryView, rep.after, "after_", null);
+        populateViewportScene(state.primaryView, rep.baseline, "before_", null, "before");
+        populateViewportScene(state.secondaryView, rep.after, "after_", null, "after");
       } else {
         secPane.classList.add("hidden");
         badgePri.textContent = `Ghost Overlay (Red Wireframe = Before, Solid = After) — ${focusTxt}`;
-        populateViewportScene(state.primaryView, rep.after, "after_", rep.baseline);
+        populateViewportScene(state.primaryView, rep.after, "after_", rep.baseline, "after");
       }
     } else {
       secPane.classList.add("hidden");
       badgePri.textContent = `${rep.baseline.label} — ${focusTxt} (Z-Up mm)`;
-      populateViewportScene(state.primaryView, rep.baseline, "before_", null);
+      populateViewportScene(state.primaryView, rep.baseline, "before_", null, "before");
     }
     resizeViewports();
   }
@@ -1697,6 +1854,7 @@
 
   async function init() {
     await loadAuditData();
+    state.findingsDataset = getDefaultDatasetRole();
     state.primaryView = createViewport(document.getElementById("canvas-primary"));
     if (state.report.mode === "compare") {
       state.secondaryView = createViewport(document.getElementById("canvas-secondary"));
@@ -1708,6 +1866,7 @@
       );
     }
 
+    syncDatasetFilterPills();
     setupFocusControls();
     renderHeaderAndCompareRibbon();
     renderFindingsList();
@@ -1748,6 +1907,17 @@
       state.filterFocusedPlate = ev.target.checked;
       renderFindingsList();
     });
+
+    for (const pill of document.querySelectorAll("#findings-dataset-filters [data-ds]")) {
+      pill.addEventListener("click", () => {
+        state.findingsDataset = pill.dataset.ds || getDefaultDatasetRole();
+        syncDatasetFilterPills();
+        setupFocusControls();
+        renderFindingsList();
+        highlightRecRowsForActiveFinding();
+        rebuildViewports();
+      });
+    }
 
     for (const pill of document.querySelectorAll("#findings-sev-filters .sev-pill")) {
       pill.addEventListener("click", () => {

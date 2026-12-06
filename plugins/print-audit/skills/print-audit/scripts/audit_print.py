@@ -33,7 +33,6 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict, deque
 from datetime import datetime, timezone
-from functools import reduce
 from pathlib import Path
 from typing import Any
 
@@ -336,16 +335,7 @@ def load_stl_file(path: Path, plate_id: int = 1, color: str = "#58A6FF") -> Part
 
 
 def load_obj_file(path: Path, plate_id: int = 1, color: str = "#58A6FF") -> PartMesh:
-    if HAS_GEO_DEPS:
-        loaded = trimesh.load(str(path), force="mesh")
-        return PartMesh(
-            name=path.stem,
-            vertices=[tuple(map(float, v)) for v in loaded.vertices],
-            faces=[tuple(map(int, f)) for f in loaded.faces],
-            plate_id=plate_id,
-            color=color,
-        )
-
+    """Parse Wavefront OBJ (including positive and stream-relative negative indices) into PartMesh."""
     vertices: list[tuple[float, float, float]] = []
     faces: list[tuple[int, int, int]] = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -354,10 +344,25 @@ def load_obj_file(path: Path, plate_id: int = 1, color: str = "#58A6FF") -> Part
             continue
         if s.startswith("v "):
             parts = s.split()
-            vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            if len(parts) >= 4:
+                vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
         elif s.startswith("f "):
             parts = s.split()[1:]
-            idxs = [int(p.split("/")[0]) - 1 for p in parts]
+            n_verts = len(vertices)
+            idxs: list[int] = []
+            for p in parts:
+                raw_tok = p.split("/")[0]
+                if not raw_tok:
+                    continue
+                raw_idx = int(raw_tok)
+                if raw_idx == 0:
+                    raise ValueError(f"Invalid zero vertex index in OBJ face: {s}")
+                idx = (raw_idx - 1) if raw_idx > 0 else (n_verts + raw_idx)
+                if idx < 0 or idx >= n_verts:
+                    raise ValueError(
+                        f"OBJ face vertex index {raw_idx} out of range for {n_verts} declared vertices"
+                    )
+                idxs.append(idx)
             for k in range(1, len(idxs) - 1):
                 faces.append((idxs[0], idxs[k], idxs[k + 1]))
     return PartMesh(name=path.stem, vertices=vertices, faces=faces, plate_id=plate_id, color=color)
@@ -423,7 +428,9 @@ def load_3mf_file(path: Path) -> tuple[list[PartMesh], dict[str, Any]]:
     project_settings: dict[str, Any] = {}
     object_names: dict[str, str] = {}
     object_extruders: dict[str, int] = {}
-    object_plates: dict[str, int] = {}
+    plate_by_identify_id: dict[str, int] = {}
+    plate_by_obj_inst: dict[tuple[str, int], int] = {}
+    plate_queue_by_obj: dict[str, list[int]] = defaultdict(list)
     plate_names: dict[int, str] = {}
     filament_colors: list[str] = []
 
@@ -463,9 +470,19 @@ def load_3mf_file(path: Path) -> tuple[list[PartMesh], dict[str, Any]]:
                     if pl_name:
                         plate_names[pl_id] = pl_name
                     for inst in pl_el.findall("model_instance"):
-                        for md in inst.findall("metadata"):
-                            if md.attrib.get("key") == "object_id":
-                                object_plates[md.attrib.get("value", "")] = pl_id
+                        inst_meta = {
+                            md.attrib.get("key", ""): md.attrib.get("value", "")
+                            for md in inst.findall("metadata")
+                        }
+                        oid_val = inst_meta.get("object_id", "")
+                        ident_val = inst_meta.get("identify_id", "")
+                        inst_id_val = inst_meta.get("instance_id", "")
+                        if ident_val:
+                            plate_by_identify_id[ident_val] = pl_id
+                        if oid_val:
+                            if inst_id_val.isdigit():
+                                plate_by_obj_inst[(oid_val, int(inst_id_val))] = pl_id
+                            plate_queue_by_obj[oid_val].append(pl_id)
             except ET.ParseError:
                 pass
 
@@ -549,16 +566,29 @@ def load_3mf_file(path: Path) -> tuple[list[PartMesh], dict[str, Any]]:
         parts: list[PartMesh] = []
         build_el = root_xml.find("{*}build")
         items = build_el.findall("{*}item") if build_el is not None else []
+        obj_seen_counts: dict[str, int] = defaultdict(int)
         for idx, item in enumerate(items):
             if item.attrib.get("printable", "1") == "0":
                 continue
             oid = item.attrib.get("objectid", "")
+            inst_ord = obj_seen_counts[oid]
+            obj_seen_counts[oid] += 1
             item_mat = _parse_3mf_transform(item.attrib.get("transform"))
             verts, faces = collect_object_geometry(root_key, oid, item_mat)
             if not verts or not faces:
                 continue
             name = object_names.get(oid) or f"object_{oid}"
-            plate_id = object_plates.get(oid, 1)
+            ident_attr = item.attrib.get("identify_id", "")
+            if ident_attr and ident_attr in plate_by_identify_id:
+                plate_id = plate_by_identify_id[ident_attr]
+            elif (oid, inst_ord) in plate_by_obj_inst:
+                plate_id = plate_by_obj_inst[(oid, inst_ord)]
+            elif oid in plate_queue_by_obj and inst_ord < len(plate_queue_by_obj[oid]):
+                plate_id = plate_queue_by_obj[oid][inst_ord]
+            elif oid in plate_queue_by_obj and plate_queue_by_obj[oid]:
+                plate_id = plate_queue_by_obj[oid][-1]
+            else:
+                plate_id = 1
             ext_idx = object_extruders.get(oid, 1) - 1
             color = (
                 filament_colors[ext_idx]
@@ -572,7 +602,11 @@ def load_3mf_file(path: Path) -> tuple[list[PartMesh], dict[str, Any]]:
                     faces=faces,
                     plate_id=plate_id,
                     color=color,
-                    metadata={"object_id": oid, "plate_name": plate_names.get(plate_id, f"Plate {plate_id}")},
+                    metadata={
+                        "object_id": oid,
+                        "instance_id": inst_ord,
+                        "plate_name": plate_names.get(plate_id, f"Plate {plate_id}"),
+                    },
                 )
             )
 
@@ -581,6 +615,18 @@ def load_3mf_file(path: Path) -> tuple[list[PartMesh], dict[str, Any]]:
         "plate_names": plate_names,
     }
     return parts, container_info
+
+
+def _validate_loaded_parts(parts: list[PartMesh], source_label: str) -> None:
+    """Reject empty or zero-triangle meshes so unusable inputs never pass an audit."""
+    if not parts:
+        raise ValueError(f"No printable 3D mesh objects with triangles found in '{source_label}'.")
+    for pm in parts:
+        if len(pm.vertices) < 3 or len(pm.faces) < 1:
+            raise ValueError(
+                f"Mesh '{pm.name}' in '{source_label}' contains zero valid triangles "
+                f"({len(pm.vertices)} vertices, {len(pm.faces)} faces)."
+            )
 
 
 def load_target_models(target: Path) -> tuple[list[PartMesh], str, dict[str, Any]]:
@@ -617,16 +663,22 @@ def load_target_models(target: Path) -> tuple[list[PartMesh], str, dict[str, Any
             )
             cursor_x += dx + 15.0
             parts.append(pm)
+        _validate_loaded_parts(parts, target.name)
         return parts, "stl_dir", {"project_settings": {}, "plate_names": {1: "Plate 1"}}
 
     ext = target.suffix.lower()
     if ext == ".3mf":
         parts, info = load_3mf_file(target)
+        _validate_loaded_parts(parts, target.name)
         return parts, "3mf", info
     if ext == ".stl":
-        return [load_stl_file(target)], "stl", {"project_settings": {}, "plate_names": {1: "Plate 1"}}
+        parts = [load_stl_file(target)]
+        _validate_loaded_parts(parts, target.name)
+        return parts, "stl", {"project_settings": {}, "plate_names": {1: "Plate 1"}}
     if ext == ".obj":
-        return [load_obj_file(target)], "obj", {"project_settings": {}, "plate_names": {1: "Plate 1"}}
+        parts = [load_obj_file(target)]
+        _validate_loaded_parts(parts, target.name)
+        return parts, "obj", {"project_settings": {}, "plate_names": {1: "Plate 1"}}
     raise ValueError(f"Unsupported file extension '{ext}'. Expected .3mf, .stl, .obj, or directory.")
 
 
@@ -642,7 +694,7 @@ def find_slicer_binary(override: str | None = None) -> Path | None:
         if env_override.lower() in ("none", "off", "disable", "disabled"):
             return None
         candidate = Path(env_override)
-        return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
+        return candidate.resolve() if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
     candidates: list[Path] = []
     sys_name = platform.system()
@@ -677,7 +729,7 @@ def find_slicer_binary(override: str | None = None) -> Path | None:
 
     for c in candidates:
         if c.is_file() and os.access(c, os.X_OK):
-            return c
+            return c.resolve()
     return None
 
 
@@ -804,6 +856,104 @@ def build_resolved_bambu_presets(
     return machine_cfg, process_cfg, filament_cfg
 
 
+def validate_ams_interface_setup(
+    input_kind: str,
+    project_settings: dict[str, Any],
+    material_key: str,
+) -> tuple[bool, int | None, str]:
+    """Verify a separate compatible breakaway/dissolvable interface filament before using 0 mm Top Z."""
+    if input_kind != "3mf":
+        return (
+            False,
+            None,
+            "Single-filament STL/OBJ input has no secondary breakaway/dissolvable interface filament loaded.",
+        )
+
+    raw_slot = str(
+        project_settings.get("support_interface_filament")
+        or project_settings.get("support_filament")
+        or "0"
+    ).strip()
+    slot = int(raw_slot) if raw_slot.isdigit() else 0
+    if slot <= 0:
+        return (
+            False,
+            None,
+            "No dedicated `support_interface_filament` extruder slot (>0) is assigned in 3MF project settings.",
+        )
+
+    raw_types = project_settings.get("filament_type") or []
+    raw_presets = project_settings.get("filament_settings_id") or []
+    fil_types = [str(x) for x in raw_types] if isinstance(raw_types, list) else []
+    fil_presets = [str(x) for x in raw_presets] if isinstance(raw_presets, list) else []
+    slot_count = max(len(fil_types), len(fil_presets))
+    if slot_count < 2 or slot > slot_count:
+        return (
+            False,
+            slot,
+            f"Assigned interface slot {slot} is unavailable across {slot_count} configured filament slot(s).",
+        )
+
+    iface_type = fil_types[slot - 1].upper() if slot <= len(fil_types) else ""
+    iface_preset = fil_presets[slot - 1].upper() if slot <= len(fil_presets) else ""
+    base_slot = 1 if slot != 1 else 2
+    base_type = (
+        fil_types[base_slot - 1].upper()
+        if base_slot <= len(fil_types) and fil_types[base_slot - 1]
+        else material_key.upper()
+    )
+
+    dedicated_tokens = ("SUPPORT", "PVA", "BVOH", "HIPS", "PLA-S", "PA-S", "BREAKAWAY", "DISSOLV")
+    is_dedicated = any(tok in iface_type or tok in iface_preset for tok in dedicated_tokens)
+    is_cross_pair = (
+        ("PLA" in base_type and "PETG" in iface_type)
+        or ("PETG" in base_type and "PLA" in iface_type)
+        or (("ABS" in base_type or "ASA" in base_type) and "HIPS" in iface_type)
+    )
+    if not (is_dedicated or is_cross_pair):
+        return (
+            False,
+            slot,
+            (
+                f"Interface slot {slot} ({iface_type or iface_preset or 'unknown'}) matches or bonds with "
+                f"{base_type} and would weld to the model at 0 mm Top Z."
+            ),
+        )
+    return (
+        True,
+        slot,
+        f"Validated dedicated interface filament on slot {slot} ({iface_preset or iface_type}).",
+    )
+
+
+def _is_pass1_usable(pass1: dict[str, Any] | None) -> bool:
+    """Return True when Pass 1 completed cleanly with non-empty sliced plate data."""
+    if not pass1:
+        return False
+    if pass1.get("pass_failed") or pass1.get("launch_failed"):
+        return False
+    if int(pass1.get("return_code", 0)) != 0:
+        return False
+    return bool(pass1.get("plates"))
+
+
+def _make_failed_slice_pass(error_msg: str) -> dict[str, Any]:
+    return {
+        "return_code": -1,
+        "error_string": error_msg,
+        "launch_failed": True,
+        "pass_failed": True,
+        "has_usable_metrics": False,
+        "collision_rc_101": False,
+        "plates": [],
+        "warnings": [],
+        "total_grams": 0.0,
+        "total_time_s": 0.0,
+        "wall_loops": 2,
+        "sparse_infill_density_pct": 15.0,
+    }
+
+
 def parse_bambu_slice_outputs(
     return_code: int,
     stdout: str,
@@ -815,6 +965,9 @@ def parse_bambu_slice_outputs(
     parsed: dict[str, Any] = {
         "return_code": return_code,
         "error_string": "",
+        "launch_failed": False,
+        "pass_failed": False,
+        "has_usable_metrics": False,
         "collision_rc_101": return_code in (-101, 155),
         "plates": [],
         "warnings": [],
@@ -949,6 +1102,16 @@ def parse_bambu_slice_outputs(
 
     parsed["total_grams"] = round(parsed["total_grams"], 2)
     parsed["total_time_s"] = round(parsed["total_time_s"], 1)
+    has_plates = len(parsed["plates"]) > 0
+    parsed["has_usable_metrics"] = has_plates and (
+        parsed["return_code"] == 0 or bool(parsed["collision_rc_101"])
+    )
+    parsed["pass_failed"] = (parsed["return_code"] != 0) or (not has_plates)
+    if parsed["pass_failed"] and not parsed["error_string"]:
+        tail_line = combined_out.splitlines()[-1].strip() if combined_out else ""
+        parsed["error_string"] = tail_line or (
+            f"Slicer exited with code {parsed['return_code']} and {len(parsed['plates'])} sliced plate(s)"
+        )
     return parsed
 
 
@@ -963,7 +1126,8 @@ def run_bambu_two_pass_audit(
     probe_supports: bool,
     slicer_override: str | None = None,
 ) -> dict[str, Any]:
-    """Execute Bambu Studio Pass 1 (as-is/supports off) and optional Pass 2 (Tree auto)."""
+    """Execute Bambu Studio Pass 1 (supports forced off) and optional Pass 2 (Tree auto)."""
+    ams_ok, ams_slot, ams_note = validate_ams_interface_setup(input_kind, project_settings, material_key)
     slicer_bin = find_slicer_binary(slicer_override)
     if slicer_bin is None:
         return {
@@ -971,9 +1135,20 @@ def run_bambu_two_pass_audit(
             "slicer_binary": None,
             "pass1": None,
             "pass2": None,
+            "pass1_failed": False,
+            "pass1_error": "",
+            "pass2_requested": bool(probe_supports),
+            "pass2_failed": False,
+            "pass2_error": "",
+            "pass2_collision_rc_101": False,
             "support_delta": None,
+            "ams_interface_validated": ams_ok,
+            "ams_interface_slot": ams_slot,
+            "ams_interface_note": ams_note,
         }
 
+    slicer_bin = slicer_bin.resolve()
+    resolved_target = target.resolve()
     mat_info = MATERIALS[material_key]
     machine_cfg, process_cfg, filament_cfg = build_resolved_bambu_presets(
         slicer_bin, material_key, nozzle_mm, project_settings
@@ -996,24 +1171,24 @@ def run_bambu_two_pass_audit(
         machine_json.write_text(json.dumps(machine_cfg, indent=2), encoding="utf-8")
         fil_json.write_text(json.dumps(filament_cfg, indent=2), encoding="utf-8")
 
+        # Force supports off in Pass 1 for all input types (including 3MF) to establish a true zero-support baseline
         p1_cfg = dict(process_cfg)
-        if input_kind != "3mf":
-            p1_cfg["enable_support"] = "0"
+        p1_cfg["enable_support"] = "0"
         proc1_json.write_text(json.dumps(p1_cfg, indent=2), encoding="utf-8")
 
-        # Prepare input file(s) for CLI
+        # Prepare resolved input file(s) for CLI (since subprocess runs with cwd=td)
         slice_inputs: list[str] = []
         extra_cli_flags: list[str] = []
         if input_kind == "3mf":
-            slice_inputs = [str(target)]
+            slice_inputs = [str(resolved_target)]
         elif input_kind in ("stl", "obj"):
-            slice_inputs = [str(target)]
+            slice_inputs = [str(resolved_target)]
             extra_cli_flags = ["--arrange", "1", "--ensure-on-bed"]
         else:
             stls_dir = td / "plate_stls"
             stls_dir.mkdir()
             for idx, pm in enumerate(parts):
-                sp_path = stls_dir / f"part_{idx}.stl"
+                sp_path = (stls_dir / f"part_{idx}.stl").resolve()
                 sp_path.write_bytes(pm.to_binary_stl_bytes())
                 slice_inputs.append(str(sp_path))
             extra_cli_flags = ["--arrange", "1", "--ensure-on-bed"]
@@ -1034,25 +1209,30 @@ def run_bambu_two_pass_audit(
             cmd1.extend(["--load-filaments", str(fil_json)])
         cmd1.extend(["--slice", "0", "--export-3mf", "sliced.3mf", *slice_inputs])
 
-        proc1 = subprocess.run(cmd1, cwd=td, capture_output=True, text=True, timeout=180, check=False)
-        pass1 = parse_bambu_slice_outputs(
-            proc1.returncode,
-            proc1.stdout,
-            proc1.stderr,
-            out1 / "result.json",
-            out1 / "sliced.3mf",
-        )
+        try:
+            proc1 = subprocess.run(cmd1, cwd=td, capture_output=True, text=True, timeout=180, check=False)
+            pass1 = parse_bambu_slice_outputs(
+                proc1.returncode,
+                proc1.stdout,
+                proc1.stderr,
+                out1 / "result.json",
+                out1 / "sliced.3mf",
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            pass1 = _make_failed_slice_pass(f"Pass 1 slicer execution failed ({type(exc).__name__}: {exc})")
 
         pass2 = None
         support_delta = None
         if probe_supports:
+            use_zero_top_z = support_policy == "ams-interface" and ams_ok
+            top_z_val = 0.0 if use_zero_top_z else float(mat_info["support_top_z_mm"])
             p2_cfg = dict(process_cfg)
             p2_cfg["enable_support"] = "1"
             p2_cfg["support_type"] = "tree(auto)"
             p2_cfg["support_threshold_angle"] = str(mat_info["support_threshold_deg"])
-            p2_cfg["support_top_z_distance"] = (
-                "0" if support_policy == "ams-interface" else str(mat_info["support_top_z_mm"])
-            )
+            p2_cfg["support_top_z_distance"] = "0" if use_zero_top_z else str(top_z_val)
+            if use_zero_top_z and ams_slot is not None:
+                p2_cfg["support_interface_filament"] = str(ams_slot)
             if support_policy == "minimal":
                 p2_cfg["support_on_build_plate_only"] = "1"
             proc2_json.write_text(json.dumps(p2_cfg, indent=2), encoding="utf-8")
@@ -1073,33 +1253,56 @@ def run_bambu_two_pass_audit(
                 cmd2.extend(["--load-filaments", str(fil_json)])
             cmd2.extend(["--slice", "0", "--export-3mf", "sliced.3mf", *slice_inputs])
 
-            proc2 = subprocess.run(cmd2, cwd=td, capture_output=True, text=True, timeout=180, check=False)
-            pass2 = parse_bambu_slice_outputs(
-                proc2.returncode,
-                proc2.stdout,
-                proc2.stderr,
-                out2 / "result.json",
-                out2 / "sliced.3mf",
-            )
-            extra_g = round(max(0.0, pass2["total_grams"] - pass1["total_grams"]), 2)
-            extra_s = round(max(0.0, pass2["total_time_s"] - pass1["total_time_s"]), 1)
-            support_delta = {
-                "threshold_angle_from_horiz_deg": mat_info["support_threshold_deg"],
-                "top_z_distance_mm": 0.0 if support_policy == "ams-interface" else mat_info["support_top_z_mm"],
-                "extra_grams": extra_g,
-                "extra_time_s": extra_s,
-                "collision_rc_101": bool(pass2["collision_rc_101"]),
-                "pass2_return_code": pass2["return_code"],
-                "pass2_error_string": pass2["error_string"],
-                "pass2_warnings": pass2["warnings"],
-            }
+            try:
+                proc2 = subprocess.run(cmd2, cwd=td, capture_output=True, text=True, timeout=180, check=False)
+                pass2 = parse_bambu_slice_outputs(
+                    proc2.returncode,
+                    proc2.stdout,
+                    proc2.stderr,
+                    out2 / "result.json",
+                    out2 / "sliced.3mf",
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                pass2 = _make_failed_slice_pass(f"Pass 2 slicer execution failed ({type(exc).__name__}: {exc})")
+
+            if _is_pass1_usable(pass1) and bool(pass2.get("has_usable_metrics")):
+                extra_g = round(max(0.0, pass2["total_grams"] - pass1["total_grams"]), 2)
+                extra_s = round(max(0.0, pass2["total_time_s"] - pass1["total_time_s"]), 1)
+                support_delta = {
+                    "threshold_angle_from_horiz_deg": mat_info["support_threshold_deg"],
+                    "top_z_distance_mm": top_z_val,
+                    "extra_grams": extra_g,
+                    "extra_time_s": extra_s,
+                    "collision_rc_101": bool(pass2["collision_rc_101"]),
+                    "pass2_return_code": pass2["return_code"],
+                    "pass2_error_string": pass2["error_string"],
+                    "pass2_warnings": pass2["warnings"],
+                }
+
+    pass1_failed = not _is_pass1_usable(pass1)
+    pass2_collision = bool(pass2 and pass2.get("collision_rc_101"))
+    pass2_failed = bool(
+        probe_supports
+        and pass2 is not None
+        and pass2.get("pass_failed")
+        and not (pass2_collision and bool(pass2.get("has_usable_metrics")))
+    )
 
     return {
         "slicer_available": True,
         "slicer_binary": slicer_bin.name,
         "pass1": pass1,
         "pass2": pass2,
+        "pass1_failed": pass1_failed,
+        "pass1_error": pass1.get("error_string", "") if pass1_failed else "",
+        "pass2_requested": bool(probe_supports),
+        "pass2_failed": pass2_failed,
+        "pass2_error": pass2.get("error_string", "") if (pass2 and pass2_failed) else "",
+        "pass2_collision_rc_101": pass2_collision,
         "support_delta": support_delta,
+        "ams_interface_validated": ams_ok,
+        "ams_interface_slot": ams_slot,
+        "ams_interface_note": ams_note,
     }
 
 
@@ -1173,13 +1376,7 @@ def _slice_mesh_segments_along_axis(
     """Intersect mesh with planes `coord[axis] = h`, returning 2D segments per plane."""
     u_ax, v_ax = ((1, 2), (0, 2), (0, 1))[axis]
     if HAS_GEO_DEPS and mesh._tm is not None and heights:
-        normal = [0.0, 0.0, 0.0]
-        normal[axis] = 1.0
-        lines_list, _, _ = trimesh.intersections.mesh_multiplane(
-            mesh._tm, [0.0, 0.0, 0.0], normal, np.asarray(heights, dtype=np.float64)
-        )
-        # trimesh projects onto local plane frame; extract exact world (u_ax, v_ax) instead
-        # using vectorized triangle-plane intersections for guaranteed coordinate alignment:
+        # Vectorized world-coordinate triangle-plane intersections for exact (u_ax, v_ax) alignment
         verts = mesh._tm.vertices
         faces = mesh._tm.faces
         v0 = verts[faces[:, 0]]
@@ -1323,7 +1520,24 @@ def _segments_to_shapely_geom(
     polys = [p for p in polygonize(unary_union(mls)) if p.area > 1e-5]
     if not polys:
         return None
-    geom = reduce(lambda a, b: a.symmetric_difference(b), polys)
+    # Filter polygonized faces by even-odd horizontal ray crossings against original segments
+    # so interior holes/cavities stay hollow instead of being filled.
+    kept = []
+    for p in polys:
+        rp = p.representative_point()
+        px = float(rp.x)
+        py = float(rp.y) + 1.37e-7
+        crossings = 0
+        for (x1, y1), (x2, y2) in snapped:
+            if (y1 <= py < y2) or (y2 <= py < y1):
+                x_int = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+                if x_int > px:
+                    crossings += 1
+        if crossings % 2 == 1:
+            kept.append(p)
+    if not kept:
+        return None
+    geom = unary_union(kept)
     return geom if not geom.is_empty else None
 
 
@@ -1451,6 +1665,10 @@ def analyze_part_geometry(part: PartMesh, nozzle_mm: float) -> dict[str, Any]:
     z_bands: dict[str, float] = defaultdict(float)
 
     verts = part.vertices
+    comp_face_groups = _connected_components_faces(len(verts), part.faces)
+    component_count = len(comp_face_groups)
+    pending_overhang_tris: list[tuple[float, float, float, float, float]] = []
+
     for i0, i1, i2 in part.faces:
         v0, v1, v2 = verts[i0], verts[i1], verts[i2]
         for a, b in ((i0, i1), (i1, i2), (i2, i0)):
@@ -1472,12 +1690,54 @@ def analyze_part_geometry(part: PartMesh, nozzle_mm: float) -> dict[str, Any]:
         elif nz < -1e-3 and fz > z_min + 0.25:
             # Angle measured from the horizontal XY build plate: 0 deg = flat ceiling, 90 deg = vertical wall
             tilt_from_horiz_deg = math.degrees(math.acos(min(1.0, max(0.0, -nz))))
-            for t in OVERHANG_THRESHOLDS_FROM_HORIZ_DEG:
-                if tilt_from_horiz_deg <= float(t) + 1e-6:
-                    overhang_by_thresh[str(t)] += area
-            if tilt_from_horiz_deg <= 30.0 + 1e-6:
-                band_lo = int((fz - z_min) // 2.0) * 2
-                z_bands[f"{band_lo}-{band_lo + 2}mm"] += area
+            if component_count > 1 and tilt_from_horiz_deg <= 35.0 + 1e-6:
+                cx_t = (v0[0] + v1[0] + v2[0]) / 3.0
+                cy_t = (v0[1] + v1[1] + v2[1]) / 3.0
+                pending_overhang_tris.append((cx_t, cy_t, fz, tilt_from_horiz_deg, area))
+            else:
+                for t in OVERHANG_THRESHOLDS_FROM_HORIZ_DEG:
+                    if tilt_from_horiz_deg <= float(t) + 1e-6:
+                        overhang_by_thresh[str(t)] += area
+                if tilt_from_horiz_deg <= 30.0 + 1e-6:
+                    band_lo = int((fz - z_min) // 2.0) * 2
+                    z_bands[f"{band_lo}-{band_lo + 2}mm"] += area
+
+    if pending_overhang_tris:
+        # Exclude downward faces of stacked shells that sit directly on underlying solid geometry
+        probe_map: dict[float, list[tuple[float, float, float, float, float]]] = defaultdict(list)
+        for item_t in pending_overhang_tris:
+            pz = round(max(z_min + 0.02, item_t[2] - 0.08), 2)
+            probe_map[pz].append(item_t)
+        sorted_pzs = sorted(probe_map.keys())
+        p_segs_list = _slice_mesh_segments_along_axis(part, 2, sorted_pzs)
+        for pz, p_segs in zip(sorted_pzs, p_segs_list):
+            if HAS_GEO_DEPS:
+                from shapely.geometry import Point
+
+                g_sup = _segments_to_shapely_geom(p_segs)
+                g_sup_buf = g_sup.buffer(0.05) if (g_sup is not None and not g_sup.is_empty) else None
+                for cx_t, cy_t, fz, tilt_deg, area in probe_map[pz]:
+                    if g_sup_buf is not None and g_sup_buf.covers(Point(cx_t, cy_t)):
+                        continue
+                    for t in OVERHANG_THRESHOLDS_FROM_HORIZ_DEG:
+                        if tilt_deg <= float(t) + 1e-6:
+                            overhang_by_thresh[str(t)] += area
+                    if tilt_deg <= 30.0 + 1e-6:
+                        band_lo = int((fz - z_min) // 2.0) * 2
+                        z_bands[f"{band_lo}-{band_lo + 2}mm"] += area
+            else:
+                loops_sup = _stitch_closed_loops(p_segs)
+                for cx_t, cy_t, fz, tilt_deg, area in probe_map[pz]:
+                    # Even-odd containment across stitched loops at pz
+                    inside_count = sum(1 for lp in loops_sup if _point_in_loop((cx_t, cy_t), lp))
+                    if inside_count % 2 == 1:
+                        continue
+                    for t in OVERHANG_THRESHOLDS_FROM_HORIZ_DEG:
+                        if tilt_deg <= float(t) + 1e-6:
+                            overhang_by_thresh[str(t)] += area
+                    if tilt_deg <= 30.0 + 1e-6:
+                        band_lo = int((fz - z_min) // 2.0) * 2
+                        z_bands[f"{band_lo}-{band_lo + 2}mm"] += area
 
     boundary_edges = sum(1 for c in edge_counts.values() if c == 1)
     non_manifold_edges = sum(1 for c in edge_counts.values() if c > 2)
@@ -1488,177 +1748,259 @@ def analyze_part_geometry(part: PartMesh, nozzle_mm: float) -> dict[str, Any]:
         else (len(part.faces) >= 4 and boundary_edges == 0 and non_manifold_edges == 0 and winding_consistent)
     )
 
-    comp_face_groups = _connected_components_faces(len(verts), part.faces)
-    component_count = len(comp_face_groups)
-
-    # Check disconnected components levitating above bed
+    # Check disconnected components levitating above bed (only flag when unsupported by underlying geometry)
     floating_raw: list[dict[str, Any]] = []
-    for fgroup in comp_face_groups:
-        c_verts = [verts[vi] for fi in fgroup for vi in part.faces[fi]]
-        cz_min = min(v[2] for v in c_verts)
-        if cz_min > z_min + 0.35:
-            cx = sum(v[0] for v in c_verts) / len(c_verts)
-            cy = sum(v[1] for v in c_verts) / len(c_verts)
-            dx = max(v[0] for v in c_verts) - min(v[0] for v in c_verts)
-            dy = max(v[1] for v in c_verts) - min(v[1] for v in c_verts)
-            floating_raw.append(
-                {
-                    "x_mm": cx,
-                    "y_mm": cy,
-                    "z_mm": cz_min,
-                    "area_mm2": max(0.25, dx * dy * 0.6),
-                }
-            )
+    if component_count > 1:
+        for fgroup in comp_face_groups:
+            c_verts = [verts[vi] for fi in fgroup for vi in part.faces[fi]]
+            cz_min = min(v[2] for v in c_verts)
+            if cz_min <= z_min + 0.35:
+                continue
+            # Collect XY sample points at the base of this elevated shell
+            base_xy: list[tuple[float, float]] = [
+                (v[0], v[1]) for v in c_verts if v[2] <= cz_min + LAYER_HEIGHT_MM + 0.05
+            ]
+            for fi in fgroup:
+                fa, fb, fc = verts[part.faces[fi][0]], verts[part.faces[fi][1]], verts[part.faces[fi][2]]
+                if min(fa[2], fb[2], fc[2]) <= cz_min + LAYER_HEIGHT_MM + 0.05:
+                    base_xy.append(((fa[0] + fb[0] + fc[0]) / 3.0, (fa[1] + fb[1] + fc[1]) / 3.0))
+            probe_zs = [z_p for z_p in (cz_min - 0.05, cz_min - 0.18) if z_p >= z_min - 1e-4]
+            probe_segs = _slice_mesh_segments_along_axis(part, 2, probe_zs) if probe_zs else []
+            supported_below = False
+            if HAS_GEO_DEPS:
+                from shapely.geometry import Point
 
-    # 0.2 mm Z-slice diffing
-    num_layers = max(1, min(1500, int(math.floor(height_mm / LAYER_HEIGHT_MM))))
-    zs = [round(z_min + 0.10 + k * LAYER_HEIGHT_MM, 4) for k in range(num_layers) if z_min + 0.10 + k * LAYER_HEIGHT_MM < z_max - 1e-4]
-    segs_per_z = _slice_mesh_segments_along_axis(part, 2, zs)
+                for segs_b in probe_segs:
+                    g_below = _segments_to_shapely_geom(segs_b)
+                    if g_below is not None and not g_below.is_empty:
+                        g_buf = g_below.buffer(nozzle_mm * 1.05)
+                        if any(g_buf.covers(Point(px, py)) for px, py in base_xy):
+                            supported_below = True
+                            break
+            else:
+                cell_chk = 0.35
+                r_chk = max(1, round(nozzle_mm * 1.05 / cell_chk))
+                for segs_b in probe_segs:
+                    c_below = _grid_dilate(
+                        _rasterize_loops_even_odd(_stitch_closed_loops(segs_b), cell_chk),
+                        r_chk,
+                    )
+                    if c_below and any(
+                        (math.floor(px / cell_chk), math.floor(py / cell_chk)) in c_below
+                        for px, py in base_xy
+                    ):
+                        supported_below = True
+                        break
+
+            if not supported_below:
+                cx = sum(v[0] for v in c_verts) / len(c_verts)
+                cy = sum(v[1] for v in c_verts) / len(c_verts)
+                dx = max(v[0] for v in c_verts) - min(v[0] for v in c_verts)
+                dy = max(v[1] for v in c_verts) - min(v[1] for v in c_verts)
+                floating_raw.append(
+                    {
+                        "x_mm": cx,
+                        "y_mm": cy,
+                        "z_mm": cz_min,
+                        "area_mm2": max(0.25, dx * dy * 0.6),
+                    }
+                )
+
+    # Incremental 0.2 mm Z-slice sweep in bounded batches (no silent 300 mm cap; 2 mm rolling lookback)
+    max_sweep_layers = 25000  # 5,000 mm (5 m) extreme safety ceiling
+    raw_layer_count = max(1, int(math.floor(height_mm / LAYER_HEIGHT_MM)) + 1)
+    zs_full = [
+        round(z_min + 0.10 + k * LAYER_HEIGHT_MM, 4)
+        for k in range(min(raw_layer_count, max_sweep_layers + 1))
+        if z_min + 0.10 + k * LAYER_HEIGHT_MM < z_max - 1e-4
+    ]
+    sweep_incomplete = len(zs_full) > max_sweep_layers
+    zs = zs_full[:max_sweep_layers]
 
     cantilever_raw: list[dict[str, Any]] = []
     slot_raw: list[dict[str, Any]] = []
     thin_raw: list[dict[str, Any]] = []
     first_slice_area = 0.0
+    batch_size = 128
+    lookback_window = int(round(2.0 / LAYER_HEIGHT_MM))
 
     if HAS_GEO_DEPS:
-        geoms_by_z: list[Any] = [_segments_to_shapely_geom(segs) for segs in segs_per_z]
-        if geoms_by_z and geoms_by_z[0] is not None:
-            first_slice_area = float(geoms_by_z[0].area)
+        geom_history: deque[Any] = deque(maxlen=lookback_window + 1)
+        for batch_start in range(0, len(zs), batch_size):
+            batch_zs = zs[batch_start : batch_start + batch_size]
+            batch_segs = _slice_mesh_segments_along_axis(part, 2, batch_zs)
+            for local_i, (z, segs) in enumerate(zip(batch_zs, batch_segs)):
+                idx = batch_start + local_i
+                cur = _segments_to_shapely_geom(segs)
+                if idx == 0 and cur is not None and not cur.is_empty:
+                    first_slice_area = float(cur.area)
 
-        for idx, (z, cur) in enumerate(zip(zs, geoms_by_z)):
-            if cur is None or cur.is_empty:
-                continue
+                if cur is None or cur.is_empty:
+                    geom_history.append(None)
+                    continue
 
-            # Thin wall check (sample every 5th layer to keep runtime snappy on tall parts)
-            if idx % 5 == 0:
-                eroded = cur.buffer(-nozzle_mm * 0.98)
-                reopened = eroded.buffer(nozzle_mm * 1.08) if not eroded.is_empty else Polygon()
-                thin_diff = cur.difference(reopened)
-                if not thin_diff.is_empty and thin_diff.area >= max(1.2, nozzle_mm * 3.0):
-                    t_polys = list(thin_diff.geoms) if hasattr(thin_diff, "geoms") else [thin_diff]
-                    for tp in t_polys:
-                        if tp.area >= max(1.2, nozzle_mm * 3.0):
-                            c = tp.centroid
-                            thin_raw.append({"x_mm": c.x, "y_mm": c.y, "z_mm": z, "area_mm2": tp.area})
+                # Thin wall check (sample every 5th layer to keep runtime snappy on tall parts)
+                if idx % 5 == 0:
+                    eroded = cur.buffer(-nozzle_mm * 0.98)
+                    reopened = eroded.buffer(nozzle_mm * 1.08) if not eroded.is_empty else Polygon()
+                    thin_diff = cur.difference(reopened)
+                    if not thin_diff.is_empty and thin_diff.area >= max(1.2, nozzle_mm * 3.0):
+                        t_polys = list(thin_diff.geoms) if hasattr(thin_diff, "geoms") else [thin_diff]
+                        for tp in t_polys:
+                            if tp.area >= max(1.2, nozzle_mm * 3.0):
+                                c = tp.centroid
+                                thin_raw.append({"x_mm": c.x, "y_mm": c.y, "z_mm": z, "area_mm2": tp.area})
 
-            if idx == 0:
-                continue
-            prev = geoms_by_z[idx - 1]
-            cur_polys = list(cur.geoms) if hasattr(cur, "geoms") else [cur]
+                if idx == 0:
+                    geom_history.append(cur)
+                    continue
 
-            if prev is None or prev.is_empty:
+                prev = geom_history[-1] if geom_history else None
+                cur_polys = list(cur.geoms) if hasattr(cur, "geoms") else [cur]
+
+                if prev is None or prev.is_empty:
+                    for g in cur_polys:
+                        if g.area >= 0.08:
+                            c = g.centroid
+                            floating_raw.append({"x_mm": c.x, "y_mm": c.y, "z_mm": z, "area_mm2": g.area})
+                    geom_history.append(cur)
+                    continue
+
+                prev_island_buf = prev.buffer(nozzle_mm * 1.05)
                 for g in cur_polys:
-                    if g.area >= 0.08:
+                    if g.area >= 0.08 and not g.intersects(prev_island_buf):
                         c = g.centroid
                         floating_raw.append({"x_mm": c.x, "y_mm": c.y, "z_mm": z, "area_mm2": g.area})
-                continue
 
-            prev_island_buf = prev.buffer(nozzle_mm * 1.05)
-            for g in cur_polys:
-                if g.area >= 0.08 and not g.intersects(prev_island_buf):
-                    c = g.centroid
-                    floating_raw.append({"x_mm": c.x, "y_mm": c.y, "z_mm": z, "area_mm2": g.area})
+                # Cantilever / steep unsupported jump (> 0.60 mm single-layer step)
+                unsup = cur.difference(prev.buffer(0.60))
+                if not unsup.is_empty:
+                    u_polys = list(unsup.geoms) if hasattr(unsup, "geoms") else [unsup]
+                    for up in u_polys:
+                        if up.area >= max(0.8, nozzle_mm * 2.0) and up.intersects(prev.buffer(15.0)):
+                            parent_touches = up.intersects(prev.buffer(3.5)) or cur.intersects(prev_island_buf)
+                            if parent_touches:
+                                c = up.centroid
+                                near_prev = prev.intersection(up.buffer(8.0))
+                                protrusion = float(up.hausdorff_distance(near_prev)) if not near_prev.is_empty else 1.2
+                                cantilever_raw.append(
+                                    {
+                                        "x_mm": c.x,
+                                        "y_mm": c.y,
+                                        "z_mm": z,
+                                        "area_mm2": up.area,
+                                        "protrusion_mm": protrusion,
+                                    }
+                                )
+                                # Narrow horizontal slot check (< 2.0 mm gap to solid floor below)
+                                lookback_max = min(len(geom_history), lookback_window)
+                                for lb in range(2, lookback_max + 1):
+                                    lower_g = geom_history[-lb]
+                                    if lower_g is not None and not lower_g.is_empty:
+                                        overlap = up.intersection(lower_g)
+                                        if not overlap.is_empty and overlap.area >= 1.5:
+                                            sc = overlap.centroid
+                                            slot_raw.append(
+                                                {
+                                                    "x_mm": sc.x,
+                                                    "y_mm": sc.y,
+                                                    "z_mm": z,
+                                                    "area_mm2": overlap.area,
+                                                    "protrusion_mm": lb * LAYER_HEIGHT_MM,
+                                                }
+                                            )
+                                            break
 
-            # Cantilever / steep unsupported jump (> 0.60 mm single-layer step)
-            unsup = cur.difference(prev.buffer(0.60))
-            if not unsup.is_empty:
-                u_polys = list(unsup.geoms) if hasattr(unsup, "geoms") else [unsup]
-                for up in u_polys:
-                    if up.area >= max(0.8, nozzle_mm * 2.0) and up.intersects(prev.buffer(15.0)):
-                        # Ignore pure floating islands already caught above
-                        parent_touches = up.intersects(prev.buffer(3.5)) or cur.intersects(prev_island_buf)
-                        if parent_touches:
-                            c = up.centroid
-                            protrusion = float(up.hausdorff_distance(prev.intersection(up.buffer(8.0)))) if not prev.intersection(up.buffer(8.0)).is_empty else 1.2
-                            cantilever_raw.append(
-                                {
-                                    "x_mm": c.x,
-                                    "y_mm": c.y,
-                                    "z_mm": z,
-                                    "area_mm2": up.area,
-                                    "protrusion_mm": protrusion,
-                                }
-                            )
-                            # Narrow horizontal slot check (< 2.0 mm gap to solid floor below)
-                            lookback_max = min(idx, int(2.0 / LAYER_HEIGHT_MM))
-                            for lb in range(2, lookback_max + 1):
-                                lower_g = geoms_by_z[idx - lb]
-                                if lower_g is not None and not lower_g.is_empty:
-                                    overlap = up.intersection(lower_g)
-                                    if not overlap.is_empty and overlap.area >= 1.5:
-                                        sc = overlap.centroid
-                                        slot_raw.append(
-                                            {
-                                                "x_mm": sc.x,
-                                                "y_mm": sc.y,
-                                                "z_mm": z,
-                                                "area_mm2": overlap.area,
-                                                "protrusion_mm": lb * LAYER_HEIGHT_MM,
-                                            }
-                                        )
-                                        break
+                geom_history.append(cur)
     else:
         cell = 0.35
         cell_area = cell * cell
-        grids_by_z = [_rasterize_loops_even_odd(_stitch_closed_loops(segs), cell) for segs in segs_per_z]
-        if segs_per_z:
-            sec0 = _section_properties_from_segments(segs_per_z[0])
-            first_slice_area = sec0["area_mm2"] if sec0 else (len(grids_by_z[0]) * cell_area if grids_by_z[0] else 0.0)
         r_island = max(1, round(nozzle_mm * 1.05 / cell))
         r_cant = max(2, round(0.60 / cell))
         r_nozzle = max(1, round(nozzle_mm / cell))
+        grid_history: deque[set[tuple[int, int]]] = deque(maxlen=lookback_window + 1)
+        last_thin_cells: set[tuple[int, int]] | None = None
 
-        for idx, (z, cur_cells) in enumerate(zip(zs, grids_by_z)):
-            if not cur_cells:
-                continue
-            if idx % 5 == 0:
-                er = _grid_erode(cur_cells, r_nozzle)
-                reop = _grid_dilate(er, r_nozzle + 1) if er else set()
-                thin_cells = cur_cells - reop
-                for comp in _grid_components(thin_cells):
-                    area = len(comp) * cell_area
-                    if area >= max(1.2, nozzle_mm * 3.0):
-                        cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
-                        cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
-                        thin_raw.append({"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area})
+        for batch_start in range(0, len(zs), batch_size):
+            batch_zs = zs[batch_start : batch_start + batch_size]
+            batch_segs = _slice_mesh_segments_along_axis(part, 2, batch_zs)
+            for local_i, (z, segs) in enumerate(zip(batch_zs, batch_segs)):
+                idx = batch_start + local_i
+                cur_cells = _rasterize_loops_even_odd(_stitch_closed_loops(segs), cell)
+                if idx == 0:
+                    sec0 = _section_properties_from_segments(segs)
+                    first_slice_area = (
+                        sec0["area_mm2"]
+                        if sec0
+                        else (len(cur_cells) * cell_area if cur_cells else 0.0)
+                    )
 
-            if idx == 0:
-                continue
-            prev_cells = grids_by_z[idx - 1]
-            dil_island = _grid_dilate(prev_cells, r_island)
-            for comp in _grid_components(cur_cells):
-                area = len(comp) * cell_area
-                if area >= 0.12 and all(p not in dil_island for p in comp):
-                    cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
-                    cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
-                    floating_raw.append({"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area})
+                if not cur_cells:
+                    grid_history.append(set())
+                    continue
 
-            if prev_cells:
-                dil_cant = _grid_dilate(prev_cells, r_cant)
-                unsup_cells = cur_cells - dil_cant
-                for comp in _grid_components(unsup_cells):
-                    area = len(comp) * cell_area
-                    if area >= max(0.8, nozzle_mm * 2.0) and any(p in dil_island for p in cur_cells):
-                        cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
-                        cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
-                        cantilever_raw.append(
-                            {"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area, "protrusion_mm": 1.2}
-                        )
-                        lookback_max = min(idx, int(2.0 / LAYER_HEIGHT_MM))
-                        comp_set = set(comp)
-                        for lb in range(2, lookback_max + 1):
-                            ov = comp_set & grids_by_z[idx - lb]
-                            if len(ov) * cell_area >= 1.5:
-                                slot_raw.append(
-                                    {
-                                        "x_mm": cx,
-                                        "y_mm": cy,
-                                        "z_mm": z,
-                                        "area_mm2": len(ov) * cell_area,
-                                        "protrusion_mm": lb * LAYER_HEIGHT_MM,
-                                    }
-                                )
-                                break
+                if idx % 5 == 0 and cur_cells != last_thin_cells:
+                    last_thin_cells = cur_cells
+                    er = _grid_erode(cur_cells, r_nozzle)
+                    reop = _grid_dilate(er, r_nozzle + 1) if er else set()
+                    thin_cells = cur_cells - reop
+                    for comp in _grid_components(thin_cells):
+                        area = len(comp) * cell_area
+                        if area >= max(1.2, nozzle_mm * 3.0):
+                            cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
+                            cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
+                            thin_raw.append({"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area})
+
+                if idx == 0:
+                    grid_history.append(cur_cells)
+                    continue
+
+                prev_cells = grid_history[-1] if grid_history else set()
+                # Fast path: when current layer is wholly inside previous layer, zero islands/cantilevers exist
+                if prev_cells and cur_cells <= prev_cells:
+                    grid_history.append(cur_cells)
+                    continue
+
+                dil_island = _grid_dilate(prev_cells, r_island)
+                if not (cur_cells <= dil_island):
+                    for comp in _grid_components(cur_cells):
+                        area = len(comp) * cell_area
+                        if area >= 0.12 and all(p not in dil_island for p in comp):
+                            cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
+                            cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
+                            floating_raw.append({"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area})
+
+                if prev_cells:
+                    dil_cant = _grid_dilate(prev_cells, r_cant)
+                    unsup_cells = cur_cells - dil_cant
+                    if unsup_cells:
+                        parent_supported = any(p in dil_island for p in cur_cells)
+                        if parent_supported:
+                            for comp in _grid_components(unsup_cells):
+                                area = len(comp) * cell_area
+                                if area >= max(0.8, nozzle_mm * 2.0):
+                                    cx = (sum(p[0] for p in comp) / len(comp) + 0.5) * cell
+                                    cy = (sum(p[1] for p in comp) / len(comp) + 0.5) * cell
+                                    cantilever_raw.append(
+                                        {"x_mm": cx, "y_mm": cy, "z_mm": z, "area_mm2": area, "protrusion_mm": 1.2}
+                                    )
+                                    lookback_max = min(len(grid_history), lookback_window)
+                                    comp_set = set(comp)
+                                    for lb in range(2, lookback_max + 1):
+                                        ov = comp_set & grid_history[-lb]
+                                        if len(ov) * cell_area >= 1.5:
+                                            slot_raw.append(
+                                                {
+                                                    "x_mm": cx,
+                                                    "y_mm": cy,
+                                                    "z_mm": z,
+                                                    "area_mm2": len(ov) * cell_area,
+                                                    "protrusion_mm": lb * LAYER_HEIGHT_MM,
+                                                }
+                                            )
+                                            break
+
+                grid_history.append(cur_cells)
 
     bed_area = max(bottom_face_area, first_slice_area)
     stability_ratio = round(height_mm / math.sqrt(max(bed_area, 0.01)), 2)
@@ -1689,6 +2031,8 @@ def analyze_part_geometry(part: PartMesh, nozzle_mm: float) -> dict[str, Any]:
             "z_bands_30deg_mm2": {k: round(v, 2) for k, v in sorted(z_bands.items())},
         },
         "forensics": {
+            "sweep_incomplete": sweep_incomplete,
+            "swept_layers": len(zs),
             "floating_islands": _cluster_z_events(floating_raw, xy_tol=5.0, z_gap=0.8),
             "cantilever_jumps": _cluster_z_events(cantilever_raw, xy_tol=6.0, z_gap=0.8),
             "narrow_slots": _cluster_z_events(slot_raw, xy_tol=6.0, z_gap=0.8),
@@ -1697,71 +2041,395 @@ def analyze_part_geometry(part: PartMesh, nozzle_mm: float) -> dict[str, Any]:
     }
 
 
-def compute_multi_part_clearances(parts: list[PartMesh]) -> list[dict[str, Any]]:
-    """Compute minimum clearance between distinct shells/parts on the same plate."""
-    # Expand multi-component parts into individual shells so print-in-place STL clearances are caught
-    shells: list[tuple[str, int, list[tuple[float, float, float]]]] = []
-    for pm in parts:
-        groups = _connected_components_faces(len(pm.vertices), pm.faces)
-        if len(groups) <= 1:
-            shells.append((pm.name, pm.plate_id, pm.vertices))
+def _closest_point_on_triangle_3d(
+    p: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    c: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Exact closest point on 3D triangle (a, b, c) to point p (Ericson §5.1.5)."""
+    abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    acx, acy, acz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    apx, apy, apz = p[0] - a[0], p[1] - a[1], p[2] - a[2]
+
+    d1 = abx * apx + aby * apy + abz * apz
+    d2 = acx * apx + acy * apy + acz * apz
+    if d1 <= 0.0 and d2 <= 0.0:
+        return a
+
+    bpx, bpy, bpz = p[0] - b[0], p[1] - b[1], p[2] - b[2]
+    d3 = abx * bpx + aby * bpy + abz * bpz
+    d4 = acx * bpx + acy * bpy + acz * bpz
+    if d3 >= 0.0 and d4 <= d3:
+        return b
+
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        v = d1 / (d1 - d3) if (d1 - d3) > 1e-18 else 0.0
+        return (a[0] + v * abx, a[1] + v * aby, a[2] + v * abz)
+
+    cpx, cpy, cpz = p[0] - c[0], p[1] - c[1], p[2] - c[2]
+    d5 = abx * cpx + aby * cpy + abz * cpz
+    d6 = acx * cpx + acy * cpy + acz * cpz
+    if d6 >= 0.0 and d5 <= d6:
+        return c
+
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        w = d2 / (d2 - d6) if (d2 - d6) > 1e-18 else 0.0
+        return (a[0] + w * acx, a[1] + w * acy, a[2] + w * acz)
+
+    va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        denom = (d4 - d3) + (d5 - d6)
+        w = (d4 - d3) / denom if denom > 1e-18 else 0.0
+        return (b[0] + w * (c[0] - b[0]), b[1] + w * (c[1] - b[1]), b[2] + w * (c[2] - b[2]))
+
+    denom_face = va + vb + vc
+    if abs(denom_face) <= 1e-18:
+        return a
+    inv = 1.0 / denom_face
+    v = vb * inv
+    w = vc * inv
+    return (a[0] + abx * v + acx * w, a[1] + aby * v + acy * w, a[2] + abz * v + acz * w)
+
+
+def _closest_points_segments_3d(
+    p1: tuple[float, float, float],
+    q1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    q2: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Exact closest points between two 3D line segments (Ericson §5.1.9)."""
+    d1x, d1y, d1z = q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2]
+    d2x, d2y, d2z = q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2]
+    rx, ry, rz = p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]
+
+    a = d1x * d1x + d1y * d1y + d1z * d1z
+    e = d2x * d2x + d2y * d2y + d2z * d2z
+    f = d2x * rx + d2y * ry + d2z * rz
+
+    if a <= 1e-18 and e <= 1e-18:
+        return p1, p2
+    if a <= 1e-18:
+        s = 0.0
+        t = max(0.0, min(1.0, f / e))
+    else:
+        c = d1x * rx + d1y * ry + d1z * rz
+        if e <= 1e-18:
+            t = 0.0
+            s = max(0.0, min(1.0, -c / a))
         else:
-            for c_idx, fg in enumerate(groups):
-                v_ids = sorted({vi for fi in fg for vi in pm.faces[fi]})
-                shells.append((f"{pm.name}#shell{c_idx + 1}", pm.plate_id, [pm.vertices[i] for i in v_ids]))
+            b = d1x * d2x + d1y * d2y + d1z * d2z
+            denom = a * e - b * b
+            s = max(0.0, min(1.0, (b * f - c * e) / denom)) if denom > 1e-18 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = max(0.0, min(1.0, (b - c) / a))
 
-    results: list[dict[str, Any]] = []
-    for i in range(len(shells)):
-        name_a, plate_a, verts_a = shells[i]
-        if not verts_a:
+    c1 = (p1[0] + s * d1x, p1[1] + s * d1y, p1[2] + s * d1z)
+    c2 = (p2[0] + t * d2x, p2[1] + t * d2y, p2[2] + t * d2z)
+    return c1, c2
+
+
+def _segment_intersects_triangle_3d(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    c: tuple[float, float, float],
+) -> tuple[float, float, float] | None:
+    """Return intersection point if segment [p0, p1] pierces triangle (a, b, c), else None."""
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    e1x, e1y, e1z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    e2x, e2y, e2z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+
+    hx = dy * e2z - dz * e2y
+    hy = dz * e2x - dx * e2z
+    hz = dx * e2y - dy * e2x
+    det = e1x * hx + e1y * hy + e1z * hz
+    if abs(det) <= 1e-12:
+        return None
+
+    inv_det = 1.0 / det
+    sx, sy, sz = p0[0] - a[0], p0[1] - a[1], p0[2] - a[2]
+    u = inv_det * (sx * hx + sy * hy + sz * hz)
+    if u < -1e-9 or u > 1.0 + 1e-9:
+        return None
+
+    qx = sy * e1z - sz * e1y
+    qy = sz * e1x - sx * e1z
+    qz = sx * e1y - sy * e1x
+    v = inv_det * (dx * qx + dy * qy + dz * qz)
+    if v < -1e-9 or u + v > 1.0 + 1e-9:
+        return None
+
+    t = inv_det * (e2x * qx + e2y * qy + e2z * qz)
+    if -1e-9 <= t <= 1.0 + 1e-9:
+        tc = max(0.0, min(1.0, t))
+        return (p0[0] + tc * dx, p0[1] + tc * dy, p0[2] + tc * dz)
+    return None
+
+
+def _triangle_pair_min_dist_sq(
+    ta: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+    tb: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+) -> tuple[float, list[float]]:
+    """Exact minimum squared surface-to-surface distance (0.0 on intersection) between two 3D triangles."""
+    a0, a1, a2 = ta
+    b0, b1, b2 = tb
+    edges_a = ((a0, a1), (a1, a2), (a2, a0))
+    edges_b = ((b0, b1), (b1, b2), (b2, b0))
+
+    for p0, p1 in edges_a:
+        hit = _segment_intersects_triangle_3d(p0, p1, b0, b1, b2)
+        if hit is not None:
+            return 0.0, [round(hit[0], 2), round(hit[1], 2), round(hit[2], 2)]
+    for p0, p1 in edges_b:
+        hit = _segment_intersects_triangle_3d(p0, p1, a0, a1, a2)
+        if hit is not None:
+            return 0.0, [round(hit[0], 2), round(hit[1], 2), round(hit[2], 2)]
+
+    best_d2 = 1e30
+    best_mid = [0.0, 0.0, 0.0]
+
+    for pa in ta:
+        qb = _closest_point_on_triangle_3d(pa, b0, b1, b2)
+        d2 = (pa[0] - qb[0]) ** 2 + (pa[1] - qb[1]) ** 2 + (pa[2] - qb[2]) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_mid = [round(0.5 * (pa[0] + qb[0]), 2), round(0.5 * (pa[1] + qb[1]), 2), round(0.5 * (pa[2] + qb[2]), 2)]
+            if best_d2 <= 1e-14:
+                return 0.0, best_mid
+
+    for pb in tb:
+        qa = _closest_point_on_triangle_3d(pb, a0, a1, a2)
+        d2 = (pb[0] - qa[0]) ** 2 + (pb[1] - qa[1]) ** 2 + (pb[2] - qa[2]) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_mid = [round(0.5 * (pb[0] + qa[0]), 2), round(0.5 * (pb[1] + qa[1]), 2), round(0.5 * (pb[2] + qa[2]), 2)]
+            if best_d2 <= 1e-14:
+                return 0.0, best_mid
+
+    for ea0, ea1 in edges_a:
+        for eb0, eb1 in edges_b:
+            ca, cb = _closest_points_segments_3d(ea0, ea1, eb0, eb1)
+            d2 = (ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best_mid = [round(0.5 * (ca[0] + cb[0]), 2), round(0.5 * (ca[1] + cb[1]), 2), round(0.5 * (ca[2] + cb[2]), 2)]
+                if best_d2 <= 1e-14:
+                    return 0.0, best_mid
+
+    return best_d2, best_mid
+
+
+def _aabb_dist_sq(
+    a: tuple[float, float, float, float, float, float],
+    b: tuple[float, float, float, float, float, float],
+) -> float:
+    gx = max(0.0, a[0] - b[3], b[0] - a[3])
+    gy = max(0.0, a[1] - b[4], b[1] - a[4])
+    gz = max(0.0, a[2] - b[5], b[2] - a[5])
+    return gx * gx + gy * gy + gz * gz
+
+
+def _build_tri_bvh(
+    items: list[
+        tuple[
+            tuple[float, float, float, float, float, float],
+            tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+        ]
+    ]
+) -> dict[str, Any]:
+    x0 = min(it[0][0] for it in items)
+    y0 = min(it[0][1] for it in items)
+    z0 = min(it[0][2] for it in items)
+    x1 = max(it[0][3] for it in items)
+    y1 = max(it[0][4] for it in items)
+    z1 = max(it[0][5] for it in items)
+    bbox = (x0, y0, z0, x1, y1, z1)
+    if len(items) <= 8:
+        return {"bbox": bbox, "leaf": items}
+    spans = (x1 - x0, y1 - y0, z1 - z0)
+    ax = 0 if (spans[0] >= spans[1] and spans[0] >= spans[2]) else (1 if spans[1] >= spans[2] else 2)
+    sorted_items = sorted(items, key=lambda it: it[0][ax] + it[0][ax + 3])
+    mid = len(sorted_items) // 2
+    return {
+        "bbox": bbox,
+        "left": _build_tri_bvh(sorted_items[:mid]),
+        "right": _build_tri_bvh(sorted_items[mid:]),
+    }
+
+
+def compute_multi_part_clearances(
+    parts: list[PartMesh],
+    part_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Compute exact surface-to-surface minimum clearance (including 0.0 mm intersections) between shells."""
+    resolved_ids = part_ids or [f"part_{idx}" for idx in range(len(parts))]
+    # Expand multi-component parts into individual shells so print-in-place STL clearances are caught
+    shells: list[
+        tuple[
+            str,
+            str,
+            int,
+            tuple[float, float, float, float, float, float],
+            list[
+                tuple[
+                    tuple[float, float, float, float, float, float],
+                    tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+                ]
+            ],
+        ]
+    ] = []
+
+    for pm_idx, pm in enumerate(parts):
+        pid_str = resolved_ids[pm_idx] if pm_idx < len(resolved_ids) else f"part_{pm_idx}"
+        groups = _connected_components_faces(len(pm.vertices), pm.faces)
+        verts = pm.vertices
+        if not groups:
             continue
-        ax0, ax1 = min(v[0] for v in verts_a), max(v[0] for v in verts_a)
-        ay0, ay1 = min(v[1] for v in verts_a), max(v[1] for v in verts_a)
-        az0, az1 = min(v[2] for v in verts_a), max(v[2] for v in verts_a)
+        for c_idx, fg in enumerate(groups):
+            shell_name = pm.name if len(groups) == 1 else f"{pm.name}#shell{c_idx + 1}"
+            tri_items = []
+            sx0 = sy0 = sz0 = 1e30
+            sx1 = sy1 = sz1 = -1e30
+            for fi in fg:
+                i0, i1, i2 = pm.faces[fi]
+                v0, v1, v2 = verts[i0], verts[i1], verts[i2]
+                tx0 = min(v0[0], v1[0], v2[0])
+                ty0 = min(v0[1], v1[1], v2[1])
+                tz0 = min(v0[2], v1[2], v2[2])
+                tx1 = max(v0[0], v1[0], v2[0])
+                ty1 = max(v0[1], v1[1], v2[1])
+                tz1 = max(v0[2], v1[2], v2[2])
+                if tx0 < sx0:
+                    sx0 = tx0
+                if ty0 < sy0:
+                    sy0 = ty0
+                if tz0 < sz0:
+                    sz0 = tz0
+                if tx1 > sx1:
+                    sx1 = tx1
+                if ty1 > sy1:
+                    sy1 = ty1
+                if tz1 > sz1:
+                    sz1 = tz1
+                tri_items.append(((tx0, ty0, tz0, tx1, ty1, tz1), (v0, v1, v2)))
+            if tri_items:
+                shells.append((shell_name, pid_str, pm.plate_id, (sx0, sy0, sz0, sx1, sy1, sz1), tri_items))
+
+    max_search_dist = 5.0
+    max_search_d2 = max_search_dist * max_search_dist
+    results: list[dict[str, Any]] = []
+
+    for i in range(len(shells)):
+        name_a, id_a, plate_a, box_a, tris_a = shells[i]
         for j in range(i + 1, len(shells)):
-            name_b, plate_b, verts_b = shells[j]
-            if plate_a != plate_b or not verts_b:
+            name_b, id_b, plate_b, box_b, tris_b = shells[j]
+            if plate_a != plate_b:
                 continue
-            bx0, bx1 = min(v[0] for v in verts_b), max(v[0] for v in verts_b)
-            by0, by1 = min(v[1] for v in verts_b), max(v[1] for v in verts_b)
-            bz0, bz1 = min(v[2] for v in verts_b), max(v[2] for v in verts_b)
-            gap_x = max(0.0, max(ax0 - bx1, bx0 - ax1))
-            gap_y = max(0.0, max(ay0 - by1, by0 - ay1))
-            gap_z = max(0.0, max(az0 - bz1, bz0 - az1))
-            if math.sqrt(gap_x * gap_x + gap_y * gap_y + gap_z * gap_z) > 5.0:
+            if _aabb_dist_sq(box_a, box_b) > max_search_d2:
                 continue
 
-            if HAS_GEO_DEPS:
-                arr_a = np.asarray(verts_a, dtype=np.float64)
-                arr_b = np.asarray(verts_b, dtype=np.float64)
-                tree = cKDTree(arr_a)
-                dists, idxs = tree.query(arr_b, k=1)
-                min_pos = int(np.argmin(dists))
-                min_dist = float(dists[min_pos])
-                pa = arr_a[int(idxs[min_pos])]
-                pb = arr_b[min_pos]
-                mid = [round(0.5 * float(pa[k] + pb[k]), 2) for k in range(3)]
-            else:
-                step_a = max(1, len(verts_a) // 400)
-                step_b = max(1, len(verts_b) // 400)
-                min_dist = 1e9
-                mid = [0.0, 0.0, 0.0]
-                for va in verts_a[::step_a]:
-                    for vb in verts_b[::step_b]:
-                        d = math.sqrt((va[0] - vb[0]) ** 2 + (va[1] - vb[1]) ** 2 + (va[2] - vb[2]) ** 2)
-                        if d < min_dist:
-                            min_dist = d
-                            mid = [round(0.5 * (va[k] + vb[k]), 2) for k in range(3)]
+            # Crop triangles to the 5 mm overlap region between the two shell AABBs
+            cx0 = max(box_a[0], box_b[0]) - max_search_dist
+            cy0 = max(box_a[1], box_b[1]) - max_search_dist
+            cz0 = max(box_a[2], box_b[2]) - max_search_dist
+            cx1 = min(box_a[3], box_b[3]) + max_search_dist
+            cy1 = min(box_a[4], box_b[4]) + max_search_dist
+            cz1 = min(box_a[5], box_b[5]) + max_search_dist
 
-            results.append(
-                {
-                    "part_a": name_a,
-                    "part_b": name_b,
-                    "plate_id": plate_a,
-                    "min_clearance_mm": round(min_dist, 3),
-                    "location_mm": mid,
-                }
-            )
+            cand_a = [
+                it
+                for it in tris_a
+                if it[0][3] >= cx0 and it[0][0] <= cx1
+                and it[0][4] >= cy0 and it[0][1] <= cy1
+                and it[0][5] >= cz0 and it[0][2] <= cz1
+            ]
+            cand_b = [
+                it
+                for it in tris_b
+                if it[0][3] >= cx0 and it[0][0] <= cx1
+                and it[0][4] >= cy0 and it[0][1] <= cy1
+                and it[0][5] >= cz0 and it[0][2] <= cz1
+            ]
+            if not cand_a or not cand_b:
+                continue
+
+            bvh_a = _build_tri_bvh(cand_a)
+            bvh_b = _build_tri_bvh(cand_b)
+
+            best_d2 = max_search_d2 + 1e-6
+            best_mid: list[float] | None = None
+            stack: list[tuple[float, dict[str, Any], dict[str, Any]]] = [
+                (_aabb_dist_sq(bvh_a["bbox"], bvh_b["bbox"]), bvh_a, bvh_b)
+            ]
+
+            while stack:
+                node_d2, na, nb = stack.pop()
+                if node_d2 >= best_d2:
+                    continue
+                leaf_a = na.get("leaf")
+                leaf_b = nb.get("leaf")
+                if leaf_a is not None and leaf_b is not None:
+                    for ba, ta in leaf_a:
+                        for bb, tb in leaf_b:
+                            if _aabb_dist_sq(ba, bb) >= best_d2:
+                                continue
+                            d2, mid = _triangle_pair_min_dist_sq(ta, tb)
+                            if d2 < best_d2:
+                                best_d2 = d2
+                                best_mid = mid
+                                if best_d2 == 0.0:
+                                    break
+                        if best_d2 == 0.0:
+                            break
+                    if best_d2 == 0.0:
+                        break
+                elif leaf_a is not None:
+                    children = []
+                    for ch_b in (nb["left"], nb["right"]):
+                        cd2 = _aabb_dist_sq(na["bbox"], ch_b["bbox"])
+                        if cd2 < best_d2:
+                            children.append((cd2, na, ch_b))
+                    children.sort(key=lambda x: x[0], reverse=True)
+                    stack.extend(children)
+                elif leaf_b is not None:
+                    children = []
+                    for ch_a in (na["left"], na["right"]):
+                        cd2 = _aabb_dist_sq(ch_a["bbox"], nb["bbox"])
+                        if cd2 < best_d2:
+                            children.append((cd2, ch_a, nb))
+                    children.sort(key=lambda x: x[0], reverse=True)
+                    stack.extend(children)
+                else:
+                    children = []
+                    for ch_a in (na["left"], na["right"]):
+                        for ch_b in (nb["left"], nb["right"]):
+                            cd2 = _aabb_dist_sq(ch_a["bbox"], ch_b["bbox"])
+                            if cd2 < best_d2:
+                                children.append((cd2, ch_a, ch_b))
+                    children.sort(key=lambda x: x[0], reverse=True)
+                    stack.extend(children)
+
+            if best_mid is not None and best_d2 <= max_search_d2:
+                results.append(
+                    {
+                        "part_a": name_a,
+                        "part_b": name_b,
+                        "part_a_id": id_a,
+                        "part_b_id": id_b,
+                        "plate_id": plate_a,
+                        "min_clearance_mm": round(math.sqrt(max(0.0, best_d2)), 3),
+                        "location_mm": best_mid,
+                    }
+                )
     return results
 
 
@@ -1773,7 +2441,7 @@ def compute_multi_part_clearances(parts: list[PartMesh]) -> list[dict[str, Any]]
 def _section_properties_from_segments(
     segments: list[tuple[tuple[float, float], tuple[float, float]]]
 ) -> dict[str, float] | None:
-    """Compute exact 2D cross-section Area A, centroid, I_u, I_v, S_min, and J via Green's theorem."""
+    """Compute exact 2D cross-section Area A, centroid, principal I_min/I_max, S_min, and J via Green's theorem."""
     loops = _stitch_closed_loops(segments)
     if not loops:
         return None
@@ -1786,6 +2454,7 @@ def _section_properties_from_segments(
         cy6 = 0.0
         iu12 = 0.0
         iv12 = 0.0
+        iuv24 = 0.0
         n = len(lp)
         for i in range(n):
             u0, v0 = lp[i]
@@ -1796,15 +2465,17 @@ def _section_properties_from_segments(
             cy6 += (v0 + v1) * cross
             iu12 += cross * (v0 * v0 + v0 * v1 + v1 * v1)
             iv12 += cross * (u0 * u0 + u0 * u1 + u1 * u1)
+            iuv24 += cross * (2.0 * u0 * v0 + u0 * v1 + u1 * v0 + 2.0 * u1 * v1)
         area = 0.5 * abs(a2)
         if area < 1e-4:
             continue
         orient = 1.0 if a2 > 0 else -1.0
-        cu = (cx6 / (3.0 * a2))
-        cv = (cy6 / (3.0 * a2))
+        cu = cx6 / (3.0 * a2)
+        cv = cy6 / (3.0 * a2)
         iu_orig = orient * iu12 / 12.0
         iv_orig = orient * iv12 / 12.0
-        loop_props.append((lp, area, cu, cv, iu_orig, iv_orig))
+        iuv_orig = orient * iuv24 / 24.0
+        loop_props.append((lp, area, cu, cv, iu_orig, iv_orig, iuv_orig))
 
     if not loop_props:
         return None
@@ -1814,8 +2485,9 @@ def _section_properties_from_segments(
     sum_av = 0.0
     sum_iu_orig = 0.0
     sum_iv_orig = 0.0
+    sum_iuv_orig = 0.0
 
-    for i, (lp_i, area_i, cu_i, cv_i, iu_i, iv_i) in enumerate(loop_props):
+    for i, (lp_i, area_i, cu_i, cv_i, iu_i, iv_i, iuv_i) in enumerate(loop_props):
         test_pt = lp_i[0]
         depth = 0
         for j, (lp_j, area_j, *_rest) in enumerate(loop_props):
@@ -1827,6 +2499,7 @@ def _section_properties_from_segments(
         sum_av += sign * area_i * cv_i
         sum_iu_orig += sign * iu_i
         sum_iv_orig += sign * iv_i
+        sum_iuv_orig += sign * iuv_i
 
     if total_a <= 1e-3:
         return None
@@ -1835,14 +2508,27 @@ def _section_properties_from_segments(
     vbar = sum_av / total_a
     iu = max(1e-4, sum_iu_orig - total_a * vbar * vbar)
     iv = max(1e-4, sum_iv_orig - total_a * ubar * ubar)
+    iuv = sum_iuv_orig - total_a * ubar * vbar
+
+    # Eigenvalues of the centroidal 2D section inertia tensor [[iu, -iuv], [-iuv, iv]]
+    i_avg = 0.5 * (iu + iv)
+    half_diff = 0.5 * (iu - iv)
+    radius = math.hypot(half_diff, iuv)
+    i_min = max(1e-4, i_avg - radius)
+    i_max = max(i_min, i_avg + radius)
+    phi_min = 0.5 * math.atan2(iuv, -half_diff)
+    cos_p = math.cos(phi_min)
+    sin_p = math.sin(phi_min)
 
     all_pts = [p for lp, *_ in loop_props for p in lp]
-    cu_max = max(1e-2, max(abs(p[0] - ubar) for p in all_pts))
-    cv_max = max(1e-2, max(abs(p[1] - vbar) for p in all_pts))
-    su = iu / cv_max
-    sv = iv / cu_max
+    xis = [(p[0] - ubar) * cos_p + (p[1] - vbar) * sin_p for p in all_pts]
+    etas = [-(p[0] - ubar) * sin_p + (p[1] - vbar) * cos_p for p in all_pts]
+    c_weak_max = max(1e-2, max(abs(e) for e in etas))
+    s_min = i_min / c_weak_max
     span_u = max(p[0] for p in all_pts) - min(p[0] for p in all_pts)
     span_v = max(p[1] for p in all_pts) - min(p[1] for p in all_pts)
+    p_span_w = max(xis) - min(xis)
+    p_span_d = max(etas) - min(etas)
 
     return {
         "area_mm2": total_a,
@@ -1850,11 +2536,15 @@ def _section_properties_from_segments(
         "centroid_v": vbar,
         "i_u_mm4": iu,
         "i_v_mm4": iv,
-        "i_min_mm4": min(iu, iv),
-        "s_min_mm3": min(su, sv),
+        "i_uv_mm4": iuv,
+        "i_min_mm4": i_min,
+        "i_max_mm4": i_max,
+        "s_min_mm3": s_min,
         "j_polar_mm4": iu + iv,
         "span_u_mm": max(0.5, span_u),
         "span_v_mm": max(0.5, span_v),
+        "principal_width_mm": max(0.5, p_span_w),
+        "principal_depth_mm": max(0.5, p_span_d),
     }
 
 
@@ -1955,6 +2645,8 @@ def analyze_part_statics(
                     "s_min_mm3": round(min_sec["s_min_mm3"], 2),
                     "span_u_mm": round(min_sec["span_u_mm"], 2),
                     "span_v_mm": round(min_sec["span_v_mm"], 2),
+                    "principal_width_mm": round(min_sec["principal_width_mm"], 2),
+                    "principal_depth_mm": round(min_sec["principal_depth_mm"], 2),
                     "z_layer_peel_aligned": ax_name == "Z",
                 }
             )
@@ -1962,8 +2654,10 @@ def analyze_part_statics(
     # Pick overall governing critical section for shell/infill composite calculations
     if bottlenecks:
         gov = min(bottlenecks, key=lambda b: b["neck_i_min_mm4"])
-        crit_b = max(gov["span_u_mm"], gov["span_v_mm"])
-        crit_h = min(gov["span_u_mm"], gov["span_v_mm"])
+        pw = gov.get("principal_width_mm", gov["span_u_mm"])
+        pd = gov.get("principal_depth_mm", gov["span_v_mm"])
+        crit_b = max(pw, pd)
+        crit_h = min(pw, pd)
         z_aligned = gov["z_layer_peel_aligned"]
     else:
         ext = [max(1.5, bmax[k] - bmin[k]) for k in range(3)]
@@ -2060,8 +2754,12 @@ def evaluate_candidate_orientations(part: PartMesh, material_key: str, nozzle_mm
     return scored
 
 
-def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Synthesize concrete multi-part split planes and snap/pin joinery specifications."""
+def propose_split_planes(
+    parts: list[PartMesh],
+    part_analyses: list[dict[str, Any]],
+    material_key: str = "pla",
+) -> list[dict[str, Any]]:
+    """Synthesize concrete multi-part split planes and material-aware XY snap/pin joinery specifications."""
     if not parts:
         return []
     # Focus primary split proposal on the largest / highest-risk part
@@ -2075,9 +2773,28 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
     )
     pm = parts[best_idx]
     pa = part_analyses[best_idx]
+    part_id = str(pa.get("part_id") or f"part_{best_idx}")
     bmin, bmax = pm.bounds()
     z_span = bmax[2] - bmin[2]
     proposals: list[dict[str, Any]] = []
+
+    mat = MATERIALS.get(material_key, MATERIALS["pla"])
+    eps_y_pct = float(mat["yield_strain_pct"])
+    eps_allow_pct = 0.70 * eps_y_pct
+    eps_allow = eps_allow_pct / 100.0
+    clip_t_mm = 1.2
+    clip_y_mm = 0.45 if eps_y_pct < 2.0 else 0.50
+    min_l_mm = math.sqrt(1.5 * clip_t_mm * clip_y_mm / max(eps_allow, 1e-4))
+    clip_l_mm = round(max(6.5, math.ceil(min_l_mm * 2.0 + 0.3) / 2.0), 1)
+    clip_strain_pct = round(1.5 * clip_t_mm * clip_y_mm / (clip_l_mm * clip_l_mm) * 100.0, 2)
+    clip_spec_meta = {
+        "thickness_mm": clip_t_mm,
+        "length_mm": clip_l_mm,
+        "undercut_mm": clip_y_mm,
+        "root_strain_pct": clip_strain_pct,
+        "allowable_strain_pct": round(eps_allow_pct, 2),
+        "xy_oriented_required": True,
+    }
 
     if z_span >= 6.0:
         # Sample candidate horizontal beltline split heights (25%..75% of Z height)
@@ -2092,10 +2809,13 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
                 best_z = cz
 
         if best_area > 80.0:
-            joinery_type = "Stepped Alignment Rim + 4x Cantilever Snap-Clips"
+            joinery_type = "Stepped Alignment Rim + Separate XY Snap-Key Clips"
             joinery_spec = (
                 "Add 1.8 mm tall x 1.2 mm wide stepped alignment lip (0.20 mm radial XY clearance) "
-                "plus 2-4 internal cantilever snap-clips (1.6 mm thick x 6 mm long, 0.6 mm undercut) "
+                f"plus 2-4 separate flat-printed XY-oriented cantilever snap-key clips "
+                f"({clip_t_mm:.1f} mm thick x {clip_l_mm:.1f} mm long, {clip_y_mm:.2f} mm undercut -> "
+                f"{clip_strain_pct:.2f}% root strain <= {eps_allow_pct:.2f}% {mat['display_name']} 70%-yield limit; "
+                "never orient flex hooks vertically across Z layers) "
                 "or 2x dia 4.0 mm hexagonal press/slip alignment pins (0.15 mm friction / 0.25 mm slip clearance)."
             )
         else:
@@ -2110,6 +2830,7 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
         proposals.append(
             {
                 "id": "split_horizontal_beltline",
+                "part_id": part_id,
                 "part_name": pm.name,
                 "axis": "Z",
                 "position_mm": round(best_z, 2),
@@ -2117,6 +2838,7 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
                 "label": f"Horizontal Beltline Split at Z = {best_z:.1f} mm ({pm.name})",
                 "joinery_type": joinery_type,
                 "joinery_spec": joinery_spec,
+                "snap_clip_spec": clip_spec_meta,
                 "cut_area_mm2": round(max(best_area, 12.0), 1),
                 "eliminated_overhang_pct": elim_pct,
             }
@@ -2134,6 +2856,7 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
     proposals.append(
         {
             "id": f"split_clamshell_{sym_axis_name.lower()}",
+            "part_id": part_id,
             "part_name": pm.name,
             "axis": sym_axis_name,
             "position_mm": round(mid_pos, 2),
@@ -2141,9 +2864,11 @@ def propose_split_planes(parts: list[PartMesh], part_analyses: list[dict[str, An
             "label": f"Longitudinal Clamshell Split at {sym_axis_name} = {mid_pos:.1f} mm ({pm.name})",
             "joinery_type": "Sliding Dovetail / Self-Centering Pin Seam",
             "joinery_spec": (
-                "Split into left/right halves printed outer-skin-up or cut-face-down on the bed; "
-                "join with 3x dia 3.2 mm printed octagonal pins (0.18 mm clearance) or a 15 deg dovetail key."
+                "Split into left/right halves printed cut-face-down on the bed so any integral snap arms "
+                f"lie flat in the XY build plane ({clip_t_mm:.1f} mm x {clip_l_mm:.1f} mm, {clip_y_mm:.2f} mm undercut, "
+                f"{clip_strain_pct:.2f}% strain <= {eps_allow_pct:.2f}% limit), or join with 3x dia 3.2 mm octagonal pins (0.18 mm clearance)."
             ),
+            "snap_clip_spec": clip_spec_meta,
             "cut_area_mm2": round(sym_area, 1),
             "eliminated_overhang_pct": 90.0,
         }
@@ -2178,12 +2903,14 @@ def synthesize_findings(
         detail: str,
         location_mm: list[float],
         metrics: dict[str, Any] | None = None,
+        part_id: str | None = None,
     ) -> None:
         findings.append(
             {
                 "id": f"F{len(findings) + 1}",
                 "severity": severity,
                 "category": category,
+                "part_id": part_id,
                 "part_name": part_name,
                 "plate_id": plate_id,
                 "title": title,
@@ -2193,9 +2920,25 @@ def synthesize_findings(
             }
         )
 
-    # 1. Slicer Pass 1 / Pass 2 warnings & rc=-101 collisions
+    # 1. Slicer Pass 1 / Pass 2 errors, warnings & rc=-101 collisions
     sd = slicer_report.get("support_delta") or {}
-    if sd.get("collision_rc_101"):
+    if slicer_report.get("slicer_available") and slicer_report.get("pass1_failed"):
+        err1 = slicer_report.get("pass1_error") or "No usable sliced plate output produced."
+        add_finding(
+            "critical",
+            "slicer_error",
+            "Slicer Pass 1",
+            1,
+            "Bambu Studio Pass 1 slice failed",
+            f"Pass 1 slicer run did not produce usable plate metrics: {err1}",
+            [128.0, 128.0, 0.0],
+            {"error": err1},
+            part_id=None,
+        )
+
+    collision_101 = bool(sd.get("collision_rc_101") or slicer_report.get("pass2_collision_rc_101"))
+    if collision_101:
+        p2_err = sd.get("pass2_error_string") or (slicer_report.get("pass2") or {}).get("error_string") or "rc=-101"
         add_finding(
             "critical",
             "plate_collision",
@@ -2204,11 +2947,25 @@ def synthesize_findings(
             "Plate-spacing collision under Tree supports (Bambu rc=-101)",
             (
                 "Enabling Tree (auto) supports caused support branches or brims to collide with adjacent "
-                f"objects or plate boundaries ({sd.get('pass2_error_string') or 'rc=-101'}). "
+                f"objects or plate boundaries ({p2_err}). "
                 "Increase inter-object spacing to >= 15 mm or move crowded parts onto a second plate."
             ),
             [128.0, 128.0, 0.0],
             {"return_code": sd.get("pass2_return_code", -101)},
+            part_id=None,
+        )
+    elif slicer_report.get("slicer_available") and slicer_report.get("pass2_requested") and slicer_report.get("pass2_failed"):
+        err2 = slicer_report.get("pass2_error") or "No usable sliced plate output produced."
+        add_finding(
+            "critical",
+            "slicer_error",
+            "Slicer Pass 2",
+            1,
+            "Bambu Studio Pass 2 support probe failed",
+            f"Requested Pass 2 Tree-support slice failed: {err2}",
+            [128.0, 128.0, 0.0],
+            {"error": err2},
+            part_id=None,
         )
 
     pass1 = slicer_report.get("pass1") or {}
@@ -2222,16 +2979,31 @@ def synthesize_findings(
             w["message"],
             [128.0, 128.0, 5.0],
             {"plate_id": w["plate_id"]},
+            part_id=None,
         )
 
     # 2. Per-part geometry & statics findings
     for pr in part_reports:
+        part_id = pr.get("part_id")
         pname = pr["name"]
         pid = pr["plate_id"]
         topo = pr["topology"]
         stab = pr["stability"]
         bmin, bmax = topo["bbox_min_mm"], topo["bbox_max_mm"]
         center_xy = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1])]
+
+        if pr.get("forensics", {}).get("sweep_incomplete"):
+            add_finding(
+                "critical",
+                "incomplete_sweep",
+                pname,
+                pid,
+                f"Layer sweep truncated at {pr['forensics'].get('swept_layers', 0)} layers ({pname})",
+                "Model height exceeded safety layer ceiling; upper layers were not fully audited.",
+                [center_xy[0], center_xy[1], bmax[2]],
+                {"swept_layers": pr["forensics"].get("swept_layers", 0)},
+                part_id=part_id,
+            )
 
         if not topo["is_watertight"] or topo["non_manifold_edges"] > 0:
             add_finding(
@@ -2246,6 +3018,7 @@ def synthesize_findings(
                 ),
                 [center_xy[0], center_xy[1], 0.5 * (bmin[2] + bmax[2])],
                 {"non_manifold_edges": topo["non_manifold_edges"], "boundary_edges": topo["boundary_edges"]},
+                part_id=part_id,
             )
 
         if stab["z_min_offset_mm"] > 0.15:
@@ -2258,6 +3031,7 @@ def synthesize_findings(
                 "First layer has zero bed contact unless dropped onto the build plate or supported.",
                 [center_xy[0], center_xy[1], stab["z_min_offset_mm"]],
                 {"z_min_offset_mm": stab["z_min_offset_mm"]},
+                part_id=part_id,
             )
 
         for isl in pr["forensics"]["floating_islands"][:6]:
@@ -2274,6 +3048,7 @@ def synthesize_findings(
                 ),
                 [isl["x_mm"], isl["y_mm"], isl["z_mm"]],
                 isl,
+                part_id=part_id,
             )
 
         for cant in sorted(
@@ -2292,6 +3067,7 @@ def synthesize_findings(
                     ),
                     [cant["x_mm"], cant["y_mm"], cant["z_mm"]],
                     cant,
+                    part_id=part_id,
                 )
 
         ov_area = pr["overhangs"]["area_by_bambu_threshold_deg_mm2"].get(str(thresh_deg), 0.0)
@@ -2308,6 +3084,7 @@ def synthesize_findings(
                 ),
                 [center_xy[0], center_xy[1], bmin[2] + 0.45 * (bmax[2] - bmin[2])],
                 {"overhang_area_mm2": ov_area, "threshold_deg": thresh_deg},
+                part_id=part_id,
             )
 
         for sl in pr["forensics"]["narrow_slots"][:3]:
@@ -2323,6 +3100,7 @@ def synthesize_findings(
                 ),
                 [sl["x_mm"], sl["y_mm"], sl["z_mm"]],
                 sl,
+                part_id=part_id,
             )
 
         for tw in pr["forensics"]["thin_walls"][:3]:
@@ -2338,6 +3116,7 @@ def synthesize_findings(
                 ),
                 [tw["x_mm"], tw["y_mm"], tw["z_mm"]],
                 tw,
+                part_id=part_id,
             )
 
         if stab["brim_recommended"]:
@@ -2353,6 +3132,7 @@ def synthesize_findings(
                 ),
                 [center_xy[0], center_xy[1], bmin[2] + 0.5],
                 stab,
+                part_id=part_id,
             )
 
         for bn in pr["statics"]["bottlenecks"][:3]:
@@ -2369,6 +3149,7 @@ def synthesize_findings(
                 ),
                 bn["location_mm"],
                 bn,
+                part_id=part_id,
             )
 
     # 3. Multi-part / print-in-place clearance findings
@@ -2376,6 +3157,10 @@ def synthesize_findings(
         min_c = cl["min_clearance_mm"]
         min_req = 0.35 if object_type == "articulated" else 0.20
         if min_c < min_req:
+            cl_metrics = dict(cl)
+            cl_metrics["part_ids"] = [
+                pid_val for pid_val in (cl.get("part_a_id"), cl.get("part_b_id")) if pid_val
+            ]
             add_finding(
                 "high" if min_c < 0.15 else "medium",
                 "clearance",
@@ -2387,7 +3172,8 @@ def synthesize_findings(
                     + ("for print-in-place articulation (0.35-0.45 mm)." if object_type == "articulated" else "assembly clearance.")
                 ),
                 cl["location_mm"],
-                cl,
+                cl_metrics,
+                part_id=cl.get("part_a_id"),
             )
 
     sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -2395,6 +3181,73 @@ def synthesize_findings(
     for i, f in enumerate(findings, start=1):
         f["id"] = f"F{i}"
     return findings
+
+
+def compute_baseline_estimates(
+    part_reports: list[dict[str, Any]],
+    slicer_report: dict[str, Any],
+    material_key: str,
+    nozzle_mm: float,
+    wall_loops: int | None = None,
+    infill_pct: float | None = None,
+) -> dict[str, Any]:
+    """Compute unified baseline mass, print duration, wall loops, and infill shared across summary & recommendations."""
+    mat = MATERIALS[material_key]
+    crit_sec = part_reports[0]["statics"]["critical_section"] if part_reports else {}
+    pass1 = slicer_report.get("pass1")
+    pass1_ok = _is_pass1_usable(pass1)
+
+    base_walls = (
+        int(pass1["wall_loops"])
+        if pass1_ok
+        else int(wall_loops if wall_loops is not None else crit_sec.get("baseline_wall_loops", 2))
+    )
+    base_infill_pct = (
+        float(pass1["sparse_infill_density_pct"])
+        if pass1_ok
+        else float(infill_pct if infill_pct is not None else crit_sec.get("baseline_infill_pct", 15.0))
+    )
+    base_has_supports = pass1_ok and any(
+        bool(pl.get("support_used")) for pl in (pass1 or {}).get("plates", [])
+    )
+
+    total_vol_mm3 = sum(pr["topology"]["volume_mm3"] for pr in part_reports)
+    total_surf_mm2 = sum(pr["topology"]["surface_area_mm2"] for pr in part_reports)
+    raw_solid_g = (total_vol_mm3 / 1000.0) * mat["density_g_cm3"]
+    # Outer + inner surfaces enclose the same thin wall, so use 0.5x surface factor
+    shell_frac_base = min(
+        0.88,
+        (total_surf_mm2 * base_walls * nozzle_mm * 1.05 * 0.50) / max(total_vol_mm3, 1e-3),
+    )
+    est_fill_base = shell_frac_base + (1.0 - shell_frac_base) * (base_infill_pct / 100.0)
+    est_grams = round(max(0.2, raw_solid_g * est_fill_base), 2)
+    base_grams = round(
+        max(0.2, float(pass1["total_grams"]))
+        if (pass1_ok and float(pass1["total_grams"]) > 0)
+        else est_grams,
+        2,
+    )
+    solid_mass_g = max(base_grams, raw_solid_g)
+    base_time_min = round(
+        max(
+            2.0,
+            (float(pass1["total_time_s"]) / 60.0)
+            if (pass1_ok and float(pass1["total_time_s"]) > 0)
+            else (base_grams * 2.6 + 5.0),
+        ),
+        1,
+    )
+    return {
+        "total_vol_mm3": total_vol_mm3,
+        "total_surf_mm2": total_surf_mm2,
+        "base_walls": base_walls,
+        "base_infill_pct": base_infill_pct,
+        "base_has_supports": base_has_supports,
+        "est_fill_base": est_fill_base,
+        "base_grams": base_grams,
+        "solid_mass_g": solid_mass_g,
+        "base_time_min": base_time_min,
+    }
 
 
 def generate_recommendations(
@@ -2412,31 +3265,24 @@ def generate_recommendations(
     mat = MATERIALS[material_key]
     recs: list[dict[str, Any]] = []
 
-    # Baseline filament & print time estimates (from Bambu Pass 1 if available, else volumetric model)
-    total_vol_mm3 = sum(pr["topology"]["volume_mm3"] for pr in part_reports)
-    total_surf_mm2 = sum(pr["topology"]["surface_area_mm2"] for pr in part_reports)
-    pass1 = slicer_report.get("pass1")
-    sd = slicer_report.get("support_delta") or {}
-
-    base_walls = int(pass1["wall_loops"]) if pass1 else 2
-    base_infill_pct = float(pass1["sparse_infill_density_pct"]) if pass1 else 15.0
-    base_has_supports = any(bool(pl.get("support_used")) for pl in (pass1 or {}).get("plates", []))
-
-    raw_solid_g = (total_vol_mm3 / 1000.0) * mat["density_g_cm3"]
-    # Outer + inner surfaces enclose the same thin wall, so use 0.5x surface factor
-    shell_frac_base = min(0.88, (total_surf_mm2 * base_walls * nozzle_mm * 1.05 * 0.50) / max(total_vol_mm3, 1e-3))
-    est_fill_base = shell_frac_base + (1.0 - shell_frac_base) * (base_infill_pct / 100.0)
-    est_grams = max(0.2, raw_solid_g * est_fill_base)
-    base_grams = max(0.2, float(pass1["total_grams"]) if (pass1 and pass1["total_grams"] > 0) else est_grams)
-    solid_mass_g = max(base_grams, raw_solid_g)
+    base_est = compute_baseline_estimates(part_reports, slicer_report, material_key, nozzle_mm)
+    total_vol_mm3 = base_est["total_vol_mm3"]
+    total_surf_mm2 = base_est["total_surf_mm2"]
+    base_walls = base_est["base_walls"]
+    base_infill_pct = base_est["base_infill_pct"]
+    base_has_supports = base_est["base_has_supports"]
+    est_fill_base = base_est["est_fill_base"]
+    base_grams = base_est["base_grams"]
+    solid_mass_g = base_est["solid_mass_g"]
+    base_time_min = base_est["base_time_min"]
     base_fill = min(0.98, base_grams / max(solid_mass_g, 1e-6))
 
-    base_time_min = max(
-        2.0,
-        (float(pass1["total_time_s"]) / 60.0) if (pass1 and pass1["total_time_s"] > 0) else (base_grams * 2.6 + 5.0),
-    )
-    extra_sup_g = float(sd.get("extra_grams", 0.0))
-    extra_sup_min = float(sd.get("extra_time_s", 0.0)) / 60.0
+    sd = slicer_report.get("support_delta") or {}
+    extra_sup_g = float(sd.get("extra_grams") or 0.0)
+    extra_sup_min = float(sd.get("extra_time_s") or 0.0) / 60.0
+    # Only subtract support mass/time from baseline totals when the baseline itself actually enabled supports
+    baseline_sup_g = extra_sup_g if base_has_supports else 0.0
+    baseline_sup_min = extra_sup_min if base_has_supports else 0.0
 
     # Governing critical section for composite mechanics deltas
     crit = part_reports[0]["statics"]["critical_section"] if part_reports else {
@@ -2448,14 +3294,16 @@ def generate_recommendations(
     }
     cb, ch = float(crit["width_mm"]), float(crit["depth_mm"])
     e_base = mat["e_z_mpa"] if crit["z_layer_peel_aligned"] else mat["e_xy_mpa"]
-    ei_2w, area_2w = compute_hollow_composite_ei(cb, ch, base_walls, nozzle_mm, base_infill_pct / 100.0, e_base)
-    ei_4w, area_4w = compute_hollow_composite_ei(cb, ch, max(4, base_walls + 2), nozzle_mm, 0.25, e_base)
-
-    rig_4w_pct = round(max(12.0, (ei_4w - ei_2w) / max(ei_2w, 1e-3) * 100.0), 1)
-    zstr_4w_pct = round(max(15.0, (area_4w - area_2w) / max(area_2w, 1e-3) * 100.0), 1)
     new_walls = max(4, base_walls + 2)
+    target_infill_pct = max(25.0, base_infill_pct)
+    ei_2w, area_2w = compute_hollow_composite_ei(cb, ch, base_walls, nozzle_mm, base_infill_pct / 100.0, e_base)
+    ei_4w, area_4w = compute_hollow_composite_ei(cb, ch, new_walls, nozzle_mm, target_infill_pct / 100.0, e_base)
+
+    # Preserve exact computed ratios (including 0% when thin sections are already solid at baseline walls)
+    rig_4w_pct = round((ei_4w - ei_2w) / max(ei_2w, 1e-3) * 100.0, 1)
+    zstr_4w_pct = round((area_4w - area_2w) / max(area_2w, 1e-3) * 100.0, 1)
     shell_frac_4w = min(0.96, (total_surf_mm2 * new_walls * nozzle_mm * 1.05 * 0.50) / max(total_vol_mm3, 1e-3))
-    raw_fill_4w = shell_frac_4w + (1.0 - shell_frac_4w) * 0.25
+    raw_fill_4w = shell_frac_4w + (1.0 - shell_frac_4w) * (target_infill_pct / 100.0)
     delta_fill = max(0.0, raw_fill_4w - max(base_fill, est_fill_base))
     est_g_4w = min(solid_mass_g * 0.98, max(base_grams, base_grams + solid_mass_g * delta_fill))
     fil_4w_g = round(max(0.0, min(max(0.0, solid_mass_g * 0.98 - base_grams), est_g_4w - base_grams)), 2)
@@ -2468,21 +3316,22 @@ def generate_recommendations(
     stab_ids = [f["id"] for f in findings if f["category"] == "stability"]
     col_ids = [f["id"] for f in findings if f["category"] == "plate_collision"]
 
-    # 1A. Slicer: 4 walls + 25% Gyroid infill
+    infill_label = f"{int(round(target_infill_pct))}%"
+    # 1A. Slicer: +2 walls + Gyroid infill
     recs.append(
         {
             "id": "rec_slicer_4walls_gyroid",
             "category": "slicer",
-            "title": f"Increase Wall Loops ({base_walls} -> {new_walls}) + 25% Gyroid Infill",
+            "title": f"Increase Wall Loops ({base_walls} -> {new_walls}) + {infill_label} Gyroid Infill",
             "action_summary": (
-                f"Set `wall_loops = {new_walls}`, `sparse_infill_density = 25%`, `sparse_infill_pattern = gyroid`, "
+                f"Set `wall_loops = {new_walls}`, `sparse_infill_density = {infill_label}`, `sparse_infill_pattern = gyroid`, "
                 "and `wall_generator = arachne` in Bambu Studio process settings."
             ),
             "target_findings": neck_ids,
             "deltas": {
                 "bending_rigidity_pct": rig_4w_pct,
                 "z_layer_strength_pct": zstr_4w_pct,
-                "flex_snap_safety_pct": -6.0 if object_type == "snap-fit" else 8.0,
+                "flex_snap_safety_pct": -6.0 if object_type == "snap-fit" else (8.0 if zstr_4w_pct > 0 else 0.0),
                 "support_waste_pct": 0.0,
                 "support_waste_g": 0.0,
                 "total_filament_pct": fil_4w_pct,
@@ -2495,7 +3344,7 @@ def generate_recommendations(
                 f"Hollow composite beam section ({cb:.1f} x {ch:.1f} mm) with {nozzle_mm * 1.05:.2f} mm perimeter line width."
             ),
             "agent_prompt": (
-                f"Update slicer process settings to {new_walls} wall loops, 25% gyroid infill, and Arachne wall generation."
+                f"Update slicer process settings to {new_walls} wall loops, {infill_label} gyroid infill, and Arachne wall generation."
             ),
         }
     )
@@ -2504,22 +3353,55 @@ def generate_recommendations(
     if ov_ids or extra_sup_g > 0.05:
         sup_g = round(extra_sup_g if extra_sup_g > 0.05 else max(0.8, base_grams * 0.09), 2)
         sup_min = round(extra_sup_min if extra_sup_min > 0.1 else max(3.5, sup_g * 2.4), 1)
-        top_z = 0.0 if support_policy == "ams-interface" else mat["support_top_z_mm"]
-        sup_label = (
-            "AMS Zero-Clearance Dissolvable/Breakaway Support Interface"
-            if support_policy == "ams-interface"
-            else f"Tree Slim Supports (Build Plate Only, {mat['support_threshold_deg']} deg, Top Z {top_z:.2f} mm)"
-        )
+        ams_validated = bool(slicer_report.get("ams_interface_validated", False))
+        ams_slot = slicer_report.get("ams_interface_slot")
+        use_zero_top_z = support_policy == "ams-interface" and ams_validated
+        top_z = 0.0 if use_zero_top_z else float(mat["support_top_z_mm"])
+        if use_zero_top_z:
+            sup_label = f"AMS Zero-Clearance Dissolvable/Breakaway Support Interface (Slot {ams_slot})"
+            sup_action = (
+                f"Set `enable_support = 1`, `support_type = tree(auto)`, `support_style = tree_slim`, "
+                f"`support_interface_filament = {ams_slot}`, `support_threshold_angle = {mat['support_threshold_deg']}`, "
+                "`support_top_z_distance = 0`."
+            )
+            sup_prompt = (
+                f"Configure Bambu Studio Tree Slim supports using AMS interface filament slot {ams_slot} "
+                f"at {mat['support_threshold_deg']} deg threshold and 0.00 mm Top Z distance."
+            )
+        elif support_policy == "ams-interface":
+            sup_label = (
+                f"Tree Slim Supports (Top Z {top_z:.2f} mm — Load Dedicated AMS Interface Before Using 0 mm)"
+            )
+            sup_action = (
+                f"Set `enable_support = 1`, `support_type = tree(auto)`, `support_style = tree_slim`, "
+                f"`support_on_build_plate_only = 1`, `support_threshold_angle = {mat['support_threshold_deg']}`, "
+                f"`support_top_z_distance = {top_z:.2f}` (keep >= {top_z:.2f} mm unless a dedicated breakaway/dissolvable "
+                "interface filament is assigned on a separate AMS extruder slot, otherwise 0 mm will weld to the part)."
+            )
+            sup_prompt = (
+                f"Configure Bambu Studio Tree Slim supports at {mat['support_threshold_deg']} deg threshold with "
+                f"{top_z:.2f} mm Top Z distance, or first load a compatible breakaway/dissolvable interface filament "
+                "on a separate AMS slot (`support_interface_filament >= 2`) before setting `support_top_z_distance = 0`."
+            )
+        else:
+            sup_label = (
+                f"Tree Slim Supports (Build Plate Only, {mat['support_threshold_deg']} deg, Top Z {top_z:.2f} mm)"
+            )
+            sup_action = (
+                f"Set `enable_support = 1`, `support_type = tree(auto)`, `support_style = tree_slim`, "
+                f"`support_on_build_plate_only = 1`, `support_threshold_angle = {mat['support_threshold_deg']}`, "
+                f"`support_top_z_distance = {top_z:.2f}`."
+            )
+            sup_prompt = (
+                f"Configure Bambu Studio Tree Slim supports on build plate only at {mat['support_threshold_deg']} deg threshold and {top_z:.2f} mm Top Z distance."
+            )
+
         recs.append(
             {
                 "id": "rec_slicer_tree_supports",
                 "category": "slicer",
                 "title": f"Enable {sup_label}",
-                "action_summary": (
-                    f"Set `enable_support = 1`, `support_type = tree(auto)`, `support_style = tree_slim`, "
-                    f"`support_on_build_plate_only = 1`, `support_threshold_angle = {mat['support_threshold_deg']}`, "
-                    f"`support_top_z_distance = {top_z:.2f}`."
-                ),
+                "action_summary": sup_action,
                 "target_findings": ov_ids,
                 "deltas": {
                     "bending_rigidity_pct": 0.0,
@@ -2532,16 +3414,21 @@ def generate_recommendations(
                     "total_filament_g": sup_g,
                     "print_time_pct": round(sup_min / base_time_min * 100.0, 1),
                     "print_time_min": sup_min,
-                    "surface_quality": "Better" if support_policy == "ams-interface" else "Worse",
+                    "surface_quality": "Better" if use_zero_top_z else "Worse",
                 },
                 "assumptions": (
-                    "Measured from Bambu Pass 2 Tree(auto) probe."
-                    if extra_sup_g > 0.05
-                    else "Estimated from unsupported overhang area and material support threshold."
+                    (
+                        "Measured from Bambu Pass 2 Tree(auto) probe."
+                        if extra_sup_g > 0.05
+                        else "Estimated from unsupported overhang area and material support threshold."
+                    )
+                    + (
+                        f" ({slicer_report.get('ams_interface_note')})"
+                        if (support_policy == "ams-interface" and not use_zero_top_z and slicer_report.get("ams_interface_note"))
+                        else ""
+                    )
                 ),
-                "agent_prompt": (
-                    f"Configure Bambu Studio Tree Slim supports on build plate only at {mat['support_threshold_deg']} deg threshold and {top_z:.2f} mm Top Z distance."
-                ),
+                "agent_prompt": sup_prompt,
             }
         )
 
@@ -2590,6 +3477,12 @@ def generate_recommendations(
         z_mat_pct = round((alt["sigma_z_mpa"] - mat["sigma_z_mpa"]) / mat["sigma_z_mpa"] * 100.0, 1)
         flex_mat_pct = round((alt["yield_strain_pct"] - mat["yield_strain_pct"]) / mat["yield_strain_pct"] * 100.0, 1)
         mass_mat_pct = round((alt["density_g_cm3"] - mat["density_g_cm3"]) / mat["density_g_cm3"] * 100.0, 1)
+        is_silk_to_pla = material_key == "silk-pla" and alt_mat_key == "pla"
+        mat_sup_pct = -20.0 if (base_has_supports and is_silk_to_pla) else 0.0
+        mat_sup_g = round(-0.2 * baseline_sup_g, 2) if is_silk_to_pla else 0.0
+        mat_avoided_probe_g = round(0.2 * extra_sup_g, 2) if (not base_has_supports and is_silk_to_pla and extra_sup_g > 0) else 0.0
+        mat_fil_g = round(base_grams * mass_mat_pct / 100.0 + mat_sup_g, 2)
+        mat_fil_pct = round(mat_fil_g / base_grams * 100.0, 1)
         recs.append(
             {
                 "id": f"rec_material_{alt_mat_key}",
@@ -2599,20 +3492,28 @@ def generate_recommendations(
                     f"Switch filament preset from {mat['display_name']} to {alt['display_name']} "
                     f"(Z-layer strength {mat['sigma_z_mpa']} -> {alt['sigma_z_mpa']} MPa, yield strain {mat['yield_strain_pct']}% -> {alt['yield_strain_pct']}%)."
                 ),
-                "target_findings": neck_ids + (ov_ids if material_key == "silk-pla" and alt_mat_key == "pla" else []),
+                "target_findings": neck_ids + (ov_ids if is_silk_to_pla else []),
                 "deltas": {
                     "bending_rigidity_pct": rig_mat_pct,
                     "z_layer_strength_pct": z_mat_pct,
                     "flex_snap_safety_pct": flex_mat_pct,
-                    "support_waste_pct": -20.0 if (material_key == "silk-pla" and alt_mat_key == "pla") else 0.0,
-                    "support_waste_g": round(-0.2 * extra_sup_g, 2) if (material_key == "silk-pla" and alt_mat_key == "pla") else 0.0,
-                    "total_filament_pct": mass_mat_pct,
-                    "total_filament_g": round(base_grams * mass_mat_pct / 100.0, 1),
+                    "support_waste_pct": mat_sup_pct,
+                    "support_waste_g": mat_sup_g,
+                    "avoided_probe_support_g": mat_avoided_probe_g,
+                    "total_filament_pct": mat_fil_pct,
+                    "total_filament_g": mat_fil_g,
                     "print_time_pct": 8.0 if alt_mat_key in ("petg", "pa-cf") else -5.0,
                     "print_time_min": round(base_time_min * (0.08 if alt_mat_key in ("petg", "pa-cf") else -0.05), 1),
-                    "surface_quality": "Better" if (material_key == "silk-pla" and alt_mat_key == "pla") else "Same",
+                    "surface_quality": "Better" if is_silk_to_pla else "Same",
                 },
-                "assumptions": f"Published anisotropic filament properties ({mat['display_name']} vs {alt['display_name']}).",
+                "assumptions": (
+                    f"Published anisotropic filament properties ({mat['display_name']} vs {alt['display_name']})."
+                    + (
+                        f" Avoids ~{mat_avoided_probe_g:.2f} g of probed Pass-2 supports (kept separate from supports-off baseline)."
+                        if mat_avoided_probe_g > 0
+                        else ""
+                    )
+                ),
                 "agent_prompt": f"Switch filament profile from {mat['display_name']} to {alt['display_name']} and adjust support threshold angle to {alt['support_threshold_deg']} deg.",
             }
         )
@@ -2635,6 +3536,15 @@ def generate_recommendations(
             * 100.0,
             1,
         )
+    orient_sup_pct = ov_delta_pct if base_has_supports else 0.0
+    orient_sup_g = round(baseline_sup_g * ov_delta_pct / 100.0, 2)
+    orient_avoided_probe_g = (
+        round(max(0.0, -extra_sup_g * ov_delta_pct / 100.0), 2)
+        if (not base_has_supports and ov_delta_pct < 0 and extra_sup_g > 0)
+        else 0.0
+    )
+    orient_fil_g = orient_sup_g
+    orient_fil_pct = round(orient_fil_g / base_grams * 100.0, 1)
     recs.append(
         {
             "id": "rec_orient_90_side",
@@ -2649,16 +3559,22 @@ def generate_recommendations(
                 "bending_rigidity_pct": orient_rig_pct,
                 "z_layer_strength_pct": orient_z_pct,
                 "flex_snap_safety_pct": round(orient_z_pct * 0.65, 1),
-                "support_waste_pct": ov_delta_pct,
-                "support_waste_g": round(extra_sup_g * ov_delta_pct / 100.0, 2),
-                "total_filament_pct": round(extra_sup_g * ov_delta_pct / 100.0 / base_grams * 100.0, 1),
-                "total_filament_g": round(extra_sup_g * ov_delta_pct / 100.0, 2),
+                "support_waste_pct": orient_sup_pct,
+                "support_waste_g": orient_sup_g,
+                "avoided_probe_support_g": orient_avoided_probe_g,
+                "total_filament_pct": orient_fil_pct,
+                "total_filament_g": orient_fil_g,
                 "print_time_pct": -8.0 if stab_ids else -3.0,
                 "print_time_min": round(base_time_min * (-0.08 if stab_ids else -0.03), 1),
                 "surface_quality": "Same",
             },
             "assumptions": (
                 f"Replaces Z-interlayer tension ({mat['sigma_z_mpa']} MPa, E_Z={mat['e_z_mpa']} MPa) with continuous XY filament strands ({mat['sigma_xy_mpa']} MPa, E_XY={mat['e_xy_mpa']} MPa)."
+                + (
+                    f" Avoids ~{orient_avoided_probe_g:.2f} g of probed Pass-2 supports (kept separate from supports-off baseline)."
+                    if orient_avoided_probe_g > 0
+                    else ""
+                )
             ),
             "agent_prompt": f"Re-orient the model ({orient_label}) onto the build plate so continuous XY perimeters carry primary bending loads and lower Z height.",
         }
@@ -2709,6 +3625,13 @@ def generate_recommendations(
             (f["location_mm"] for f in findings if f["category"] in ("floating_island", "cantilever", "overhang")),
             [0.0, 0.0, 10.0],
         )
+        cad_sup_pct = -90.0 if base_has_supports else 0.0
+        cad_sup_g = round(-0.9 * baseline_sup_g, 2)
+        cad_avoided_probe_g = round(0.9 * extra_sup_g, 2) if (not base_has_supports and extra_sup_g > 0) else 0.0
+        cad_fil_g = round(cad_sup_g + 0.02 * base_grams, 2)
+        cad_fil_pct = round(cad_fil_g / base_grams * 100.0, 1)
+        cad_time_min = round(-0.85 * baseline_sup_min + 0.015 * base_time_min, 1)
+        cad_time_pct = round(cad_time_min / base_time_min * 100.0, 1)
         recs.append(
             {
                 "id": "rec_cad_chamfer_teardrop",
@@ -2723,15 +3646,23 @@ def generate_recommendations(
                     "bending_rigidity_pct": 12.0,
                     "z_layer_strength_pct": 10.0,
                     "flex_snap_safety_pct": 0.0,
-                    "support_waste_pct": -90.0,
-                    "support_waste_g": round(-0.9 * extra_sup_g, 2),
-                    "total_filament_pct": round((-0.9 * extra_sup_g + 0.02 * base_grams) / base_grams * 100.0, 1),
-                    "total_filament_g": round(-0.9 * extra_sup_g + 0.02 * base_grams, 2),
-                    "print_time_pct": round(-0.85 * extra_sup_min / base_time_min * 100.0, 1) if extra_sup_min > 0 else -6.0,
-                    "print_time_min": round(-0.85 * extra_sup_min if extra_sup_min > 0 else -0.06 * base_time_min, 1),
+                    "support_waste_pct": cad_sup_pct,
+                    "support_waste_g": cad_sup_g,
+                    "avoided_probe_support_g": cad_avoided_probe_g,
+                    "total_filament_pct": cad_fil_pct,
+                    "total_filament_g": cad_fil_g,
+                    "print_time_pct": cad_time_pct,
+                    "print_time_min": cad_time_min,
                     "surface_quality": "Better",
                 },
-                "assumptions": "Keeps all downward surfaces >= 45 deg from horizontal so perimeters overlap >= 50% without support scars.",
+                "assumptions": (
+                    "Keeps all downward surfaces >= 45 deg from horizontal so perimeters overlap >= 50% without support scars."
+                    + (
+                        f" Avoids ~{cad_avoided_probe_g:.2f} g of probed Pass-2 supports (kept separate from supports-off baseline)."
+                        if cad_avoided_probe_g > 0
+                        else ""
+                    )
+                ),
                 "agent_prompt": (
                     f"Refactor the CAD geometry around ({isl_loc[0]:.1f}, {isl_loc[1]:.1f}, {isl_loc[2]:.1f} mm) to add 45 deg underside chamfers under floating bosses/ledges, convert horizontal openings to 45 deg crown teardrops, and vault flat interior ceilings."
                 ),
@@ -2741,6 +3672,13 @@ def generate_recommendations(
     # 5. Multi-Part Splitting & Snap-Together Redesign Option
     if split_proposals:
         sp0 = split_proposals[0]
+        split_sup_pct = -100.0 if base_has_supports else 0.0
+        split_sup_g = round(-baseline_sup_g, 2)
+        split_avoided_probe_g = round(extra_sup_g, 2) if (not base_has_supports and extra_sup_g > 0) else 0.0
+        split_fil_g = round(split_sup_g + 0.04 * base_grams, 2)
+        split_fil_pct = round(split_fil_g / base_grams * 100.0, 1)
+        split_time_min = round(-baseline_sup_min + 2.5, 1)
+        split_time_pct = round(split_time_min / base_time_min * 100.0, 1)
         recs.append(
             {
                 "id": "rec_split_snap_together",
@@ -2752,22 +3690,35 @@ def generate_recommendations(
                     "bending_rigidity_pct": -5.0,
                     "z_layer_strength_pct": 25.0,
                     "flex_snap_safety_pct": 15.0,
-                    "support_waste_pct": -100.0,
-                    "support_waste_g": round(-extra_sup_g, 2),
-                    "total_filament_pct": round((-extra_sup_g + 0.04 * base_grams) / base_grams * 100.0, 1),
-                    "total_filament_g": round(-extra_sup_g + 0.04 * base_grams, 2),
-                    "print_time_pct": round((-extra_sup_min + 2.5) / base_time_min * 100.0, 1),
-                    "print_time_min": round(-extra_sup_min + 2.5, 1),
+                    "support_waste_pct": split_sup_pct,
+                    "support_waste_g": split_sup_g,
+                    "avoided_probe_support_g": split_avoided_probe_g,
+                    "total_filament_pct": split_fil_pct,
+                    "total_filament_g": split_fil_g,
+                    "print_time_pct": split_time_pct,
+                    "print_time_min": split_time_min,
                     "surface_quality": "Better",
                 },
                 "assumptions": (
                     f"Cuts {sp0['cut_area_mm2']:.0f} mm^2 plane so both halves print flat on the build plate with zero external supports."
+                    + (
+                        f" Avoids ~{split_avoided_probe_g:.2f} g of probed Pass-2 supports (kept separate from supports-off baseline)."
+                        if split_avoided_probe_g > 0
+                        else ""
+                    )
                 ),
                 "agent_prompt": (
                     f"Split `{sp0['part_name']}` along {sp0['axis']} = {sp0['position_mm']} mm into two flat-bed printable parts with {sp0['joinery_type']}: {sp0['joinery_spec']}"
                 ),
             }
         )
+
+    # Normalize any IEEE -0.0 values in recommendation deltas for clean JSON and Markdown output
+    for rec in recs:
+        deltas = rec.get("deltas") or {}
+        for dk, dv in list(deltas.items()):
+            if isinstance(dv, float) and dv == 0.0:
+                deltas[dk] = 0.0
 
     return recs
 
@@ -2790,6 +3741,7 @@ def audit_single_target(
 ) -> tuple[dict[str, Any], dict[str, PartMesh]]:
     """Run complete slicer + geometry + statics audit on one target."""
     parts, input_kind, container_info = load_target_models(target)
+    _validate_loaded_parts(parts, target.name)
     project_settings = container_info.get("project_settings", {})
 
     slicer_report = run_bambu_two_pass_audit(
@@ -2805,9 +3757,10 @@ def audit_single_target(
     )
 
     pass1 = slicer_report.get("pass1")
-    wall_loops = int(pass1["wall_loops"]) if pass1 else int(project_settings.get("wall_loops", 2) or 2)
+    pass1_ok = _is_pass1_usable(pass1)
+    wall_loops = int(pass1["wall_loops"]) if pass1_ok else int(project_settings.get("wall_loops", 2) or 2)
     raw_infill = str(project_settings.get("sparse_infill_density", "15")).rstrip("%")
-    infill_pct = float(pass1["sparse_infill_density_pct"]) if pass1 else float(raw_infill or 15.0)
+    infill_pct = float(pass1["sparse_infill_density_pct"]) if pass1_ok else float(raw_infill or 15.0)
 
     part_reports: list[dict[str, Any]] = []
     mesh_map: dict[str, PartMesh] = {}
@@ -2827,6 +3780,7 @@ def audit_single_target(
         part_reports.append(
             {
                 "part_id": f"part_{idx}",
+                "instance_id": int(pm.metadata.get("instance_id", 0)),
                 "name": pm.name,
                 "plate_id": pm.plate_id,
                 "plate_name": str(pm.metadata.get("plate_name") or f"Plate {pm.plate_id}"),
@@ -2837,13 +3791,13 @@ def audit_single_target(
             }
         )
 
-    clearances = compute_multi_part_clearances(parts)
+    clearances = compute_multi_part_clearances(parts, [pr["part_id"] for pr in part_reports])
     orientations = (
         evaluate_candidate_orientations(parts[0], material_key, nozzle_mm)
         if (try_orientations and len(parts) == 1)
         else []
     )
-    split_proposals = propose_split_planes(parts, part_reports)
+    split_proposals = propose_split_planes(parts, part_reports, material_key=material_key)
     findings = synthesize_findings(
         part_reports, slicer_report, clearances, material_key, nozzle_mm, object_type
     )
@@ -2867,13 +3821,30 @@ def audit_single_target(
         2,
     )
     bambu_warn_count = len((pass1 or {}).get("warnings", []))
-    collision_rc = bool((slicer_report.get("support_delta") or {}).get("collision_rc_101", False))
+    sd = slicer_report.get("support_delta")
+    collision_rc = bool(
+        (sd or {}).get("collision_rc_101", False) or slicer_report.get("pass2_collision_rc_101", False)
+    )
+    levitating_count = sum(1 for pr in part_reports if pr["stability"]["z_min_offset_mm"] > 0.15)
+    incomplete_count = sum(1 for pr in part_reports if pr.get("forensics", {}).get("sweep_incomplete"))
 
     strict_reasons: list[str] = []
+    if slicer_report.get("slicer_available") and slicer_report.get("pass1_failed"):
+        strict_reasons.append(
+            f"Slicer Pass 1 failed ({slicer_report.get('pass1_error') or 'no usable sliced plates'})"
+        )
     if bambu_warn_count > 0:
         strict_reasons.append(f"{bambu_warn_count} Bambu Studio slicer warning(s)")
     if collision_rc:
         strict_reasons.append("Plate-spacing collision under supports (rc=-101)")
+    elif slicer_report.get("slicer_available") and slicer_report.get("pass2_requested") and slicer_report.get("pass2_failed"):
+        strict_reasons.append(
+            f"Slicer Pass 2 support probe failed ({slicer_report.get('pass2_error') or 'no usable sliced plates'})"
+        )
+    if levitating_count > 0:
+        strict_reasons.append(f"{levitating_count} levitating part(s) above Z=0 build plate")
+    if incomplete_count > 0:
+        strict_reasons.append(f"{incomplete_count} part(s) exceeded maximum layer sweep ceiling")
     if total_islands > 0:
         strict_reasons.append(f"{total_islands} mid-air floating island(s)")
     if total_ov_area > 10.0:
@@ -2881,16 +3852,13 @@ def audit_single_target(
             f"{total_ov_area:.1f} mm^2 overhang exceeding {thresh_str} deg horizontal threshold"
         )
 
-    vol_mm3 = sum(pr["topology"]["volume_mm3"] for pr in part_reports)
-    solid_mass_g = (vol_mm3 / 1000.0) * MATERIALS[material_key]["density_g_cm3"]
-    est_g = round(solid_mass_g * 0.45, 2)
-    filament_g = float(pass1["total_grams"]) if (pass1 and pass1["total_grams"] > 0) else max(0.2, est_g)
-    solid_mass_g = max(filament_g, solid_mass_g)
-    print_time_min = (
-        round(float(pass1["total_time_s"]) / 60.0, 1)
-        if (pass1 and pass1["total_time_s"] > 0)
-        else round(filament_g * 2.5, 1)
+    base_est = compute_baseline_estimates(
+        part_reports, slicer_report, material_key, nozzle_mm, wall_loops, infill_pct
     )
+    filament_g = base_est["base_grams"]
+    solid_mass_g = base_est["solid_mass_g"]
+    print_time_min = base_est["base_time_min"]
+
     min_ei = min(
         (pr["statics"]["critical_section"]["effective_ei_nmm2"] for pr in part_reports),
         default=0.0,
@@ -2910,7 +3878,8 @@ def audit_single_target(
             "bambu_warnings_count": bambu_warn_count,
             "filament_g": round(filament_g, 2),
             "solid_mass_g": round(solid_mass_g, 2),
-            "extra_support_g": float((slicer_report.get("support_delta") or {}).get("extra_grams", 0.0)),
+            "extra_support_g": float(sd["extra_grams"]) if (sd and sd.get("extra_grams") is not None) else 0.0,
+            "extra_support_measured": bool(sd and sd.get("extra_grams") is not None),
             "print_time_min": print_time_min,
             "bed_contact_area_mm2": total_bed,
             "max_stability_ratio": max_stab,
@@ -3130,15 +4099,23 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
     slicer = base["slicer"]
     if slicer["slicer_available"]:
         sd = slicer.get("support_delta")
-        extra_txt = (
-            f" | **Pass 2 Tree Supports:** +{sd['extra_grams']:.2f} g, +{sd['extra_time_s'] / 60.0:.1f} min"
-            + (" **[COLLISION rc=-101!]**" if sd["collision_rc_101"] else "")
-            if sd
-            else ""
+        if sd and sd.get("extra_grams") is not None:
+            extra_txt = (
+                f" | **Pass 2 Tree Supports:** +{sd['extra_grams']:.2f} g, +{sd['extra_time_s'] / 60.0:.1f} min"
+                + (" **[COLLISION rc=-101!]**" if sd["collision_rc_101"] else "")
+            )
+        elif slicer.get("pass2_collision_rc_101"):
+            extra_txt = " | **Pass 2 Tree Supports:** **[COLLISION rc=-101!]**"
+        elif slicer.get("pass2_requested") and slicer.get("pass2_failed"):
+            extra_txt = f" | **Pass 2 Tree Supports:** FAILED ({slicer.get('pass2_error') or 'no output'})"
+        else:
+            extra_txt = ""
+        p1_status = (
+            f"Pass 1 FAILED ({slicer.get('pass1_error') or 'no output'})"
+            if slicer.get("pass1_failed")
+            else f"{bs['bambu_warnings_count']} Pass-1 warning(s)"
         )
-        lines.append(
-            f"- **Slicer ({slicer['slicer_binary']}):** {bs['bambu_warnings_count']} Pass-1 warning(s){extra_txt}"
-        )
+        lines.append(f"- **Slicer ({slicer['slicer_binary']}):** {p1_status}{extra_txt}")
     else:
         lines.append("- **Slicer:** Not installed (completed full geometry + statics analysis)")
 
@@ -3283,18 +4260,22 @@ def main(argv: list[str] | None = None) -> int:
     target = Path(args.target)
     compare = Path(args.compare_path) if args.compare_path else None
 
-    report, meshes = run_full_audit(
-        target=target,
-        compare_target=compare,
-        material_key=args.material,
-        nozzle_mm=args.nozzle,
-        object_type=args.object_type,
-        support_policy=args.support_policy,
-        probe_supports=args.probe_supports,
-        try_orientations=args.try_orientations,
-        strict_support_free=args.strict_support_free,
-        slicer_override=args.slicer_path,
-    )
+    try:
+        report, meshes = run_full_audit(
+            target=target,
+            compare_target=compare,
+            material_key=args.material,
+            nozzle_mm=args.nozzle,
+            object_type=args.object_type,
+            support_policy=args.support_policy,
+            probe_supports=args.probe_supports,
+            try_orientations=args.try_orientations,
+            strict_support_free=args.strict_support_free,
+            slicer_override=args.slicer_path,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
 
     bundle_dir: Path | None = Path(args.out_dir) if args.out_dir else None
     if bundle_dir is not None:

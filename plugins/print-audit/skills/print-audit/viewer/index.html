@@ -102,6 +102,10 @@
             <span class="count-pill" id="findings-count">0</span>
           </div>
           <div class="findings-controls">
+            <div class="sev-pills hidden" id="findings-dataset-filters" role="group" aria-label="Select comparison dataset">
+              <button type="button" class="sev-pill" data-ds="before">Before</button>
+              <button type="button" class="sev-pill active" data-ds="after">After</button>
+            </div>
             <label class="scope-toggle" title="Filter findings to the plate or part currently focused in the 3D viewport">
               <input type="checkbox" id="filter-focused-plate" checked>
               Focused Plate
@@ -142,7 +146,7 @@
           <table class="delta-table">
             <thead>
               <tr>
-                <th></th>
+                <th aria-label="Select fix"></th>
                 <th>Option</th>
                 <th title="Expected % change in bending stiffness (EI)">Rigid</th>
                 <th title="Expected % change in interlayer Z-bond fracture strength">Z-Str</th>
