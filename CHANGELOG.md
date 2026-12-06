@@ -151,6 +151,10 @@ rather than numbered.
 
 ### Added
 
+- `.gemini/config.yaml` and `.gemini/styleguide.md`: configure Gemini Code
+  Assist pull-request summaries and reviews (`MEDIUM` severity floor, 10-comment
+  cap, lockfile/cache/fixture `ignore_patterns`, and a review guide aligned with
+  `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `.gitleaks.toml`).
 - `scripts/test-support/`: a sandbox guard that every test suite loads before
   its first test (`sandbox-guard.bash` for bats, `sandbox_guard.py` for the
   Python suites). It points `HOME` at a fresh temp directory, defaults
