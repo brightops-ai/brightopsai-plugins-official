@@ -1,10 +1,10 @@
-# Trusted Gemini Code Assist review & approval gate.
+# Trusted Gemini Code Assist review & auto-approval gate.
 #
 # Every trigger here (`workflow_run`, `issue_comment`, `workflow_dispatch`)
-# executes this workflow file and `scripts/gemini_gate.py` from `main`, never
-# from an untrusted pull-request branch. Credentials for the dedicated
-# `brightops-gemini-gate` GitHub App live inside the `gemini-gate` GitHub
-# Environment, whose deployment-branch policy allows `main` only.
+# executes this workflow file and `scripts/gemini_gate.py` from the default
+# branch, never from an untrusted pull-request branch. Credentials for the
+# dedicated private GitHub App live inside the `gemini-gate` GitHub Environment,
+# whose deployment-branch policy allows the default branch only.
 
 name: Gemini review gate
 
@@ -26,6 +26,8 @@ on:
 
 permissions:
   contents: read
+  issues: write
+  pull-requests: write
 
 concurrency:
   group: gemini-gate-${{ github.event.workflow_run.head_sha || github.event.issue.number || inputs.pr_number || github.run_id }}
@@ -48,6 +50,7 @@ jobs:
 
       - name: Evaluate pull request and publish gate result
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_GATE_APP_ID: ${{ secrets.GEMINI_GATE_APP_ID }}
           GEMINI_GATE_PRIVATE_KEY: ${{ secrets.GEMINI_GATE_PRIVATE_KEY }}
         run: python3 scripts/gemini_gate.py

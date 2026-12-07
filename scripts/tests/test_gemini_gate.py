@@ -43,6 +43,11 @@ def _make_ctx(**overrides: Any) -> gate.PullRequestContext:
         "base_repo_full_name": "brightops-ai/brightopsai-plugins-official",
         "author_login": "danielcbright",
         "author_permission": "admin",
+        "author_type": "User",
+        "author_association": "OWNER",
+        "author_has_prior_merged_pr": True,
+        "review_requested_for_head": True,
+        "review_request_age_seconds": 60,
         "files": (
             gate.ChangedFile(
                 filename="plugins/t3-code/README.md",
@@ -121,6 +126,11 @@ class TestWorkflowSecurityContracts(unittest.TestCase):
                 f"unpinned GitHub Action reference in gemini-gate.yml: {ref}",
             )
 
+    def test_gemini_config_disables_unfiltered_pull_request_opened_webhook(self) -> None:
+        cfg = GEMINI_CONFIG.read_text(encoding="utf-8")
+        self.assertRegex(cfg, r"code_review:\s*false")
+        self.assertRegex(cfg, r"summary:\s*false")
+
 
 class TestGlobAndIgnorePatterns(unittest.TestCase):
     def test_loads_repo_gemini_ignore_patterns(self) -> None:
@@ -175,9 +185,11 @@ class TestEvaluatePr(unittest.TestCase):
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
+        self.assertEqual(decision.check_status, "completed")
         self.assertEqual(decision.conclusion, "success")
         self.assertEqual(decision.review_action, "approve")
         self.assertIsNotNone(decision.approval_body)
+        self.assertFalse(decision.request_gemini_review)
 
     def test_idempotent_when_already_approved_on_same_sha(self) -> None:
         existing_approval = gate.ReviewRecord(
@@ -197,6 +209,80 @@ class TestEvaluatePr(unittest.TestCase):
         )
         self.assertEqual(decision.conclusion, "success")
         self.assertEqual(decision.review_action, "noop")
+
+    def test_first_time_contributor_never_triggers_gemini_and_blocks_merge(self) -> None:
+        ctx = _make_ctx(
+            author_login="newcomer",
+            author_permission="none",
+            author_association="FIRST_TIME_CONTRIBUTOR",
+            author_has_prior_merged_pr=False,
+            head_repo_full_name="newcomer/brightopsai-plugins-official",
+            reviews=(),
+            review_requested_for_head=False,
+        )
+        decision = gate.evaluate_pr(
+            ctx,
+            gate_app_bot_id=GATE_APP_BOT_ID,
+            gemini_ignore_patterns=self.ignore,
+        )
+        self.assertEqual(decision.check_status, "completed")
+        self.assertEqual(decision.conclusion, "failure")
+        self.assertFalse(decision.request_gemini_review)
+        self.assertIn("First-time contributor", decision.title)
+
+    def test_returning_contributor_with_prior_merged_pr_triggers_gemini_once_then_waits_for_maintainer(self) -> None:
+        unreviewed_ctx = _make_ctx(
+            author_login="returning-dev",
+            author_permission="none",
+            author_association="CONTRIBUTOR",
+            author_has_prior_merged_pr=True,
+            head_repo_full_name="returning-dev/brightopsai-plugins-official",
+            reviews=(),
+            review_requested_for_head=False,
+        )
+        first_dec = gate.evaluate_pr(
+            unreviewed_ctx,
+            gate_app_bot_id=GATE_APP_BOT_ID,
+            gemini_ignore_patterns=self.ignore,
+        )
+        self.assertEqual(first_dec.check_status, "in_progress")
+        self.assertIsNone(first_dec.conclusion)
+        self.assertTrue(first_dec.request_gemini_review)
+
+        pending_ctx = _make_ctx(
+            author_login="returning-dev",
+            author_permission="none",
+            author_association="CONTRIBUTOR",
+            author_has_prior_merged_pr=True,
+            head_repo_full_name="returning-dev/brightopsai-plugins-official",
+            reviews=(),
+            review_requested_for_head=True,
+            review_request_age_seconds=120,
+        )
+        second_dec = gate.evaluate_pr(
+            pending_ctx,
+            gate_app_bot_id=GATE_APP_BOT_ID,
+            gemini_ignore_patterns=self.ignore,
+        )
+        self.assertEqual(second_dec.check_status, "in_progress")
+        self.assertFalse(second_dec.request_gemini_review)
+
+        reviewed_ctx = _make_ctx(
+            author_login="returning-dev",
+            author_permission="none",
+            author_association="CONTRIBUTOR",
+            author_has_prior_merged_pr=True,
+            head_repo_full_name="returning-dev/brightopsai-plugins-official",
+        )
+        final_dec = gate.evaluate_pr(
+            reviewed_ctx,
+            gate_app_bot_id=GATE_APP_BOT_ID,
+            gemini_ignore_patterns=self.ignore,
+        )
+        self.assertEqual(final_dec.check_status, "completed")
+        self.assertEqual(final_dec.conclusion, "failure")
+        self.assertEqual(final_dec.review_action, "noop")
+        self.assertIn("maintainer merge required", final_dec.title)
 
     def test_rejects_human_user_spoofing_gemini_login(self) -> None:
         spoof_review = gate.ReviewRecord(
@@ -218,15 +304,20 @@ class TestEvaluatePr(unittest.TestCase):
             submitted_at="2026-12-06T20:00:00Z",
         )
         decision = gate.evaluate_pr(
-            _make_ctx(reviews=(spoof_review, stale_approval)),
+            _make_ctx(
+                reviews=(spoof_review, stale_approval),
+                review_requested_for_head=True,
+                review_request_age_seconds=1200,
+            ),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
+        self.assertEqual(decision.check_status, "completed")
         self.assertEqual(decision.conclusion, "failure")
         self.assertEqual(decision.review_action, "dismiss")
         self.assertEqual(decision.dismiss_review_ids, (3002,))
 
-    def test_rejects_gemini_review_for_older_commit(self) -> None:
+    def test_unreviewed_new_commit_requests_gemini_review_and_stays_in_progress(self) -> None:
         old_review = gate.ReviewRecord(
             review_id=1001,
             user_id=gate.GEMINI_BOT_ID,
@@ -237,12 +328,12 @@ class TestEvaluatePr(unittest.TestCase):
             submitted_at="2026-12-06T20:00:00Z",
         )
         decision = gate.evaluate_pr(
-            _make_ctx(reviews=(old_review,)),
+            _make_ctx(reviews=(old_review,), review_requested_for_head=False),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.conclusion, "failure")
-        self.assertIn("Awaiting Gemini Code Assist review", decision.title)
+        self.assertEqual(decision.check_status, "in_progress")
+        self.assertTrue(decision.request_gemini_review)
 
     def test_rejects_error_or_quota_banner_in_gemini_body(self) -> None:
         bad_review = gate.ReviewRecord(
@@ -266,7 +357,7 @@ class TestEvaluatePr(unittest.TestCase):
         unresolved = gate.GeminiThread(
             thread_id="PRRT_1",
             is_resolved=False,
-            is_outdated=True,  # even outdated unresolved threads must block APPROVE
+            is_outdated=True,
             path="plugins/t3-code/README.md",
         )
         decision = gate.evaluate_pr(
@@ -293,7 +384,7 @@ class TestEvaluatePr(unittest.TestCase):
         self.assertEqual(decision.conclusion, "success")
         self.assertEqual(decision.review_action, "approve")
 
-    def test_control_plane_touch_or_rename_withholds_approve_with_neutral_check(self) -> None:
+    def test_control_plane_touch_or_rename_blocks_unprivileged_merge(self) -> None:
         renamed_from_control_plane = gate.ChangedFile(
             filename="docs/old-workflow-copy.txt",
             previous_filename=".github/workflows/ci.yml",
@@ -306,22 +397,23 @@ class TestEvaluatePr(unittest.TestCase):
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.conclusion, "neutral")
+        self.assertEqual(decision.conclusion, "failure")
         self.assertEqual(decision.review_action, "noop")
 
-    def test_mixed_control_plane_and_reviewable_still_requires_gemini_review_first(self) -> None:
+    def test_mixed_control_plane_and_reviewable_triggers_gemini_review_first(self) -> None:
         files = (
             gate.ChangedFile(".gemini/styleguide.md", "modified", 5, True),
             gate.ChangedFile("plugins/t3-code/README.md", "modified", 3, True),
         )
         decision = gate.evaluate_pr(
-            _make_ctx(files=files, reviews=()),
+            _make_ctx(files=files, reviews=(), review_requested_for_head=False),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.conclusion, "failure")
+        self.assertEqual(decision.check_status, "in_progress")
+        self.assertTrue(decision.request_gemini_review)
 
-    def test_only_ignored_files_returns_neutral_and_withholds_approve(self) -> None:
+    def test_only_ignored_non_control_plane_files_returns_neutral_and_withholds_approve(self) -> None:
         lockfile = gate.ChangedFile(
             filename="plugins/marketplace-scout/skills/marketplace-scout/assets/dashboard/package-lock.json",
             status="modified",
@@ -336,7 +428,7 @@ class TestEvaluatePr(unittest.TestCase):
         self.assertEqual(decision.conclusion, "neutral")
         self.assertEqual(decision.review_action, "noop")
 
-    def test_binary_or_patchless_file_withholds_approve(self) -> None:
+    def test_binary_or_patchless_file_blocks_unprivileged_merge(self) -> None:
         binary_file = gate.ChangedFile(
             filename="plugins/t3-code/assets/diagram.png",
             status="added",
@@ -348,19 +440,13 @@ class TestEvaluatePr(unittest.TestCase):
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.conclusion, "neutral")
+        self.assertEqual(decision.conclusion, "failure")
         self.assertEqual(decision.review_action, "noop")
 
-    def test_fork_and_draft_and_truncated_diffs_do_not_approve(self) -> None:
-        fork_dec = gate.evaluate_pr(
-            _make_ctx(head_repo_full_name="attacker/brightopsai-plugins-official"),
-            gate_app_bot_id=GATE_APP_BOT_ID,
-        )
-        self.assertEqual(fork_dec.conclusion, "neutral")
-        self.assertEqual(fork_dec.review_action, "noop")
-
+    def test_draft_and_truncated_diffs_do_not_approve(self) -> None:
         draft_dec = gate.evaluate_pr(_make_ctx(draft=True), gate_app_bot_id=GATE_APP_BOT_ID)
         self.assertEqual(draft_dec.conclusion, "failure")
+        self.assertFalse(draft_dec.request_gemini_review)
 
         trunc_dec = gate.evaluate_pr(_make_ctx(files_truncated=True), gate_app_bot_id=GATE_APP_BOT_ID)
         self.assertEqual(trunc_dec.conclusion, "failure")
@@ -386,7 +472,6 @@ class TestEventResolutionAndJwt(unittest.TestCase):
                 "GET /repos/brightops-ai/repo/collaborators/danielcbright/permission": {"permission": "admin"},
             }
         )
-        # Plain issue (no `pull_request` key)
         self.assertEqual(
             gate.resolve_target_pr_numbers(
                 gh,
@@ -396,7 +481,6 @@ class TestEventResolutionAndJwt(unittest.TestCase):
             ),
             [],
         )
-        # Non-writer commenter
         self.assertEqual(
             gate.resolve_target_pr_numbers(
                 gh,
@@ -409,7 +493,6 @@ class TestEventResolutionAndJwt(unittest.TestCase):
             ),
             [],
         )
-        # Admin commenter
         self.assertEqual(
             gate.resolve_target_pr_numbers(
                 gh,

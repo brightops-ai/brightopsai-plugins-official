@@ -349,16 +349,18 @@ A repository ruleset makes `Packaging gates` and `Gemini review gate`
 required on `main`, and requires every review conversation to be resolved.
 A pull request cannot merge until both checks have passed on its head
 commit and all review threads are resolved; nobody, administrators
-included, can push to `main` directly, force-push it or delete it. Wait
-for the checks; there is no override. (`Gemini review gate` runs from
-`main` through `.github/workflows/gemini-gate.yml` under a dedicated
-private GitHub App locked to the `main`-only `gemini-gate` environment:
-after `gemini-code-assist[bot]` reviews the head commit cleanly, the App
-auto-approves same-repo PRs that touch no control-plane or unreviewed
-paths, and reports `neutral` without auto-approving when control-plane
-paths change. After pushing follow-up commits, comment `/gemini review` on
-the PR; after resolving a false-positive thread without pushing, comment
-`/gemini-gate` to re-run the approval check.)
+included, can push to `main` directly, force-push it or delete it.
+(`Gemini review gate` runs from `main` through
+`.github/workflows/gemini-gate.yml` under a dedicated private GitHub App
+locked to the `main`-only `gemini-gate` environment: `.gemini/config.yaml`
+disables automatic `pull_request_opened` webhooks so first-time external
+contributors require human review first under GitHub's
+`first_time_contributors` policy, while the gate automatically posts
+`/gemini review` once per head commit for maintainers and returning
+contributors with at least one prior merged PR. Clean non-control-plane
+same-repo PRs pass automatically once all Gemini threads are resolved;
+control-plane or unignored binary diffs fail the gate check so a
+Repository Admin must confirm merge deliberately via ruleset bypass.)
 
 Run the same commands locally from the repository root before opening a
 pull request that touches a plugin manifest, the marketplace registry, the
