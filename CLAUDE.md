@@ -44,12 +44,12 @@ each. Add the skill under a category subdirectory and list its path in the plugi
     v2.1.196+), so a scheduled routine would fire and do nothing, reporting no error. `dream` is
     the case in this repo: it is person-driven but omits the flag and carries a trigger-phrase
     description deliberately. Do not "correct" it to match the other skills.
-  - **Exception — `blast-radius-audit` is model-invocable and portable on purpose.** It
-    is meant to be run by any agent, including spawned and delegated ones, and to work
-    when its folder is copied into another agent's skills directory. Its frontmatter
-    therefore carries only Agent Skills standard fields (`name`, `description`,
+  - **Exception — `blast-radius-audit` and `print-audit` are model-invocable and portable on purpose.**
+    They are meant to be run by any agent, including spawned and delegated ones, and to work
+    when their skill folders are copied or symlinked into another agent's skills directory.
+    Their frontmatter therefore carries only Agent Skills standard fields (`name`, `description`,
     `compatibility`): no `disable-model-invocation`, `argument-hint` or other Claude
-    Code-only keys, and its body names no Claude-specific tool or `${CLAUDE_*}`
+    Code-only keys, and their bodies name no Claude-specific tool or `${CLAUDE_*}`
     variable.
 - SKILL.md body uses imperative form, not second person
 - Keep SKILL.md under ~2,000 words; move detailed content to references/
@@ -81,7 +81,7 @@ from `__init__.py`.
 `scripts/tests/test_sandbox_guard.py` fails when either is missing. What the
 guard does not catch is listed in CONTRIBUTING.md (Tests).
 
-Commands (dream unittest, the `blast-radius-audit` collector unittest, bats
+Commands (dream unittest, `blast-radius-audit` and `print-audit` plugin unittests, bats
 `--unit` and full, `scripts/tests`, evals as manual), packaging gates (`python3 scripts/check-marketplace.py`,
 `claude plugin validate . --strict`), `/reload-plugins`, and the PR checklist:
 [CONTRIBUTING.md](CONTRIBUTING.md). The packaging gate is

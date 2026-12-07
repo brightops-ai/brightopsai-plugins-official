@@ -1,11 +1,15 @@
 <p align="center">
-  <img src="https://brightopsinc.ai/logo-bulb-sm.png" alt="BrightOps AI" width="80" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brightops-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brightops-logo-light.svg" />
+    <img src="assets/brightops-logo-light.svg" alt="BrightOps AI" width="280" />
+  </picture>
 </p>
 
 <h1 align="center">BrightOps AI Plugins</h1>
 
 <p align="center">
-  Official plugin marketplace for <a href="https://claude.ai/code">Claude Code</a> by <a href="https://brightopsinc.ai/">BrightOps AI</a>.
+  Official plugin marketplace for <a href="https://claude.ai/code">Claude Code</a> (plus portable Agent Skills for Codex, Antigravity, and compatible harnesses) by <a href="https://brightopsinc.ai/">BrightOps AI</a>.
 </p>
 
 <p align="center">
@@ -89,9 +93,12 @@ See [plugins/adversarial-review/README.md](plugins/adversarial-review/README.md)
 
 ### brightops-ai-skills
 
-Workflow skills in one plugin: prompt shaping, memory consolidation,
-verified session spawn, and a blast-radius safety audit of a repo and dev
-setup. Invoke by namespaced name, for example
+Eight workflow skills in one plugin: prompt shaping (`improve-prompt`,
+`calibrate-style`), memory consolidation and auditing (`dream`,
+`improve-memory`), transcript episode extraction (`session-analysis`),
+run-summary delivery (`send-result`), verified tmux session spawning
+(`spawn-session`), and a portable cross-harness blast-radius safety audit
+(`blast-radius-audit`). Invoke by namespaced name, for example
 `/brightops-ai-skills:improve-prompt`. Dream scheduling needs Claude Code
 v2.1.196+. See [plugins/brightops-ai-skills/README.md](plugins/brightops-ai-skills/README.md).
 

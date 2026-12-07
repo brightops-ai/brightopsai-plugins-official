@@ -291,6 +291,21 @@ output. It never reads the real home directory. Needs `git`.
 cd plugins/brightops-ai-skills && python3 -m unittest discover -s tests -t .
 ```
 
+### print-audit (Python unittest, stdlib + optional geometry stack)
+
+Tests the 3D geometry, Bambu Studio CLI integration helpers, statics engine,
+and loopback viewer security checks in temporary directories. Runs with
+stdlib-only `python3` (the CI gate) and optionally with `trimesh`/`shapely`/
+`numpy`/`scipy` via `uv run`:
+
+```bash
+# Standard library only (CI gate)
+cd plugins/print-audit && python3 -m unittest discover -s tests -t .
+
+# With optional geometry stack via uv
+cd plugins/print-audit && uv run python3 -m unittest discover -s tests -t .
+```
+
 ### Repository tooling (`scripts/tests`)
 
 When touching `scripts/check-marketplace.py` or its fixtures,

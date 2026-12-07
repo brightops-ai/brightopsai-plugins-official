@@ -102,6 +102,13 @@ rather than numbered.
 
 ### Changed
 
+- Root `README.md` now displays the adaptive light/dark Retro BrightOps
+  Header Lockup SVGs (`assets/brightops-logo-light.svg`,
+  `assets/brightops-logo-dark.svg`) in place of the external
+  `logo-bulb-sm.png` image, expands the `brightops-ai-skills` summary to list
+  all 8 skills, and notes cross-harness Agent Skills support. `SECURITY.md`,
+  `CONTRIBUTING.md`, and `CLAUDE.md` are updated to cover `t3-code` and
+  `print-audit`.
 - `main` is covered by a repository ruleset with an empty bypass list. A
   change lands only through a pull request whose `Packaging gates` check has
   passed; direct pushes, force-pushes and deletion of `main` are refused for
