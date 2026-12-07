@@ -299,7 +299,11 @@ stdlib-only `python3` (the CI gate) and optionally with `trimesh`/`shapely`/
 `numpy`/`scipy` via `uv run`:
 
 ```bash
+# Standard library only (CI gate)
 cd plugins/print-audit && python3 -m unittest discover -s tests -t .
+
+# With optional geometry stack via uv
+cd plugins/print-audit && uv run python3 -m unittest discover -s tests -t .
 ```
 
 ### Repository tooling (`scripts/tests`)
