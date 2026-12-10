@@ -743,7 +743,10 @@ def _parse_iso_timestamp(raw: str) -> dt.datetime | None:
     if not raw:
         return None
     try:
-        return dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed
     except ValueError:
         return None
 
@@ -759,7 +762,7 @@ def has_prior_merged_pr(
         return False
     query = f"repo:{repo_full_name} is:pr is:merged author:{author_login}"
     data = gh.graphql(_PRIOR_MERGED_PR_QUERY, {"searchQuery": query})
-    count = int(((data.get("search") or {}).get("issueCount")) or 0)
+    count = int((((data or {}).get("search") or {}).get("issueCount")) or 0)
     return count >= 1
 
 

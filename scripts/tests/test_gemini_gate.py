@@ -506,6 +506,26 @@ class TestEventResolutionAndJwt(unittest.TestCase):
             [10],
         )
 
+    def test_parse_iso_timestamp_normalizes_naive_datetimes_to_utc(self) -> None:
+        parsed = gate._parse_iso_timestamp("2026-12-07T18:00:00")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed.tzinfo, gate.dt.timezone.utc)
+
+    def test_has_prior_merged_pr_handles_null_graphql_data(self) -> None:
+        class NullGraphQLClient:
+            def graphql(self, _query: str, _variables: dict[str, object]) -> None:
+                return None
+
+        self.assertFalse(
+            gate.has_prior_merged_pr(
+                NullGraphQLClient(),  # type: ignore[arg-type]
+                "brightops-ai/repo",
+                "returning-dev",
+                "CONTRIBUTOR",
+            )
+        )
+
     @unittest.skipUnless(shutil.which("openssl"), "openssl binary required")
     def test_mint_app_jwt_signs_valid_rs256_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
