@@ -11,6 +11,18 @@ rather than numbered.
 
 ## [Unreleased]
 
+### Changed
+
+- `Gemini review gate` (`scripts/gemini_gate.py`, `.gemini/config.yaml`,
+  `.github/workflows/gemini-gate.yml`): disables unfiltered
+  `pull_request_opened` Gemini webhooks and gates automated `/gemini review`
+  requests on prior merged pull-request history (OpenTelemetry / CNCF
+  first-time contributor model), upserts a single `in_progress` → `completed`
+  check run per head commit across opens and `synchronize` pushes, and fails
+  control-plane diffs cleanly under the ruleset-native `main` gate (dropping
+  classic branch protection's bot-ignoring review count in favor of Repository
+  Admin pull-request bypass on control-plane changes).
+
 ### Fixed
 
 - `scripts/install-hooks.sh` reports the hooks active only when both

@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Trusted evaluator for the Gemini Code Assist PR review gate.
+"""Trusted evaluator for the Gemini Code Assist PR review & auto-approval gate.
 
-Runs exclusively from `main` inside `.github/workflows/gemini-gate.yml` using
-credentials from the `main`-locked `gemini-gate` GitHub Environment. It:
+Runs exclusively from the repository's default branch inside
+`.github/workflows/gemini-gate.yml` using credentials from the default-branch-locked
+`gemini-gate` GitHub Environment. It:
 
 1. Mints a short-lived GitHub App installation token (`openssl` RS256, stdlib
    only, no third-party packages or unpinned Actions).
 2. Resolves the target pull request from `$GITHUB_EVENT_PATH` without trusting
    workflow artifacts or branch code.
-3. Verifies that Google's `gemini-code-assist[bot]` (`type == "Bot"`,
+3. Enforces OpenTelemetry / CNCF-style first-time contributor gating:
+   `.gemini/config.yaml` disables automatic `pull_request_opened` reviews, and
+   this gate only auto-requests `/gemini review` (once per `head.sha`) when the
+   PR author is a repository writer/admin or has already had at least one prior
+   pull request merged into this repository. First-time PR creators require a
+   human maintainer review first.
+4. Verifies that Google's `gemini-code-assist[bot]` (`type == "Bot"`,
    `id == 176961590` — never matched on login string alone, because a human
    GitHub account named `gemini-code-assist` exists) reviewed the exact current
    `head.sha` cleanly.
-4. Refuses automatic `APPROVE` (and reports a `neutral` check run so human
-   admin confirmation is required without deadlocking the `main` ruleset) when
-   a PR modifies control-plane paths, paths hidden from Gemini's diff view
-   (`.github/**`, `.gemini/**`, `ignore_patterns`), or binary/oversized files.
-5. Posts the `Gemini review gate` Check Run under this GitHub App's own
-   `integration_id` and submits or dismisses its `APPROVE` review bound to
-   `commit_id = head.sha`.
+5. Blocks automatic merge (`conclusion = "failure"`, requiring explicit
+   Repository Admin ruleset bypass after human inspection) when a PR modifies
+   control-plane paths (`.github/**`, `.gemini/**`, gate scripts, hooks),
+   unignored binary/patchless files, or originates from an external fork.
+6. Upserts (`PATCH` / `POST`) a single `Gemini review gate` Check Run per
+   `head.sha` under this GitHub App's `integration_id` (transitioning cleanly
+   from `in_progress` to `completed`) and submits or dismisses its `APPROVE`
+   review bound to `commit_id = head.sha`.
 """
 
 from __future__ import annotations
@@ -44,13 +52,16 @@ from typing import Any
 # distinct human User account (id 200291788), and GraphQL strips `[bot]`.
 GEMINI_BOT_ID = 176961590
 GEMINI_BOT_TYPE = "Bot"
+GITHUB_ACTIONS_BOT_ID = 41898282
 
 CHECK_RUN_NAME = "Gemini review gate"
 APPROVAL_MARKER = "<!-- brightops-gemini-gate:approved -->"
+REVIEW_REQUEST_MARKER_PREFIX = "<!-- gemini-gate:review-requested:"
+REVIEW_REQUEST_TIMEOUT_SECONDS = 900  # 15 minutes
 
-# Repository control-plane and security-boundary paths. Any PR touching one of
-# these (as `filename` or `previous_filename` on rename) never receives an
-# automatic `APPROVE`.
+# Tailor this tuple per repository to cover every workflow, agent config, hook,
+# secret-scanner config, and gate script/test path. Do NOT add dependency
+# lockfiles here (put lockfiles in `.gemini/config.yaml` `ignore_patterns`).
 CONTROL_PLANE_PATTERNS: tuple[str, ...] = (
     ".github/**",
     ".gemini/**",
@@ -74,8 +85,6 @@ GEMINI_BACKEND_EXCLUDED_PATTERNS: tuple[str, ...] = (
     ".gemini/**",
 )
 
-# Substrings in a Gemini review body that indicate a failed/skipped/capped run
-# rather than a completed code review.
 GEMINI_ERROR_INDICATORS: tuple[str, ...] = (
     "unable to generate",
     "unable to review",
@@ -90,6 +99,10 @@ GEMINI_ERROR_INDICATORS: tuple[str, ...] = (
 
 MAX_COMPARE_FILES = 300
 API_BASE = "https://api.github.com"
+
+
+def format_review_request_marker(head_sha: str) -> str:
+    return f"{REVIEW_REQUEST_MARKER_PREFIX}{head_sha} -->"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -136,16 +149,23 @@ class PullRequestContext:
     reviews: tuple[ReviewRecord, ...]
     gemini_threads: tuple[GeminiThread, ...]
     threads_truncated: bool
+    author_type: str = "User"
+    author_association: str = "OWNER"
+    author_has_prior_merged_pr: bool = True
+    review_requested_for_head: bool = False
+    review_request_age_seconds: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class GateDecision:
-    conclusion: str  # "success" | "neutral" | "failure"
+    conclusion: str | None  # "success" | "neutral" | "failure" | None (when check_status != "completed")
     title: str
     summary: str
     review_action: str  # "approve" | "dismiss" | "noop"
     approval_body: str | None = None
     dismiss_review_ids: tuple[int, ...] = ()
+    check_status: str = "completed"  # "completed" | "in_progress"
+    request_gemini_review: bool = False
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -220,7 +240,7 @@ def load_gemini_ignore_patterns(config_path: Path) -> tuple[str, ...]:
 
 
 def is_valid_gemini_review_body(body: str) -> tuple[bool, str]:
-    """Verify the review body is a genuine Gemini Code Assist review, not an error banner."""
+    """Verify the review body is a completed Gemini Code Assist review, not an error banner."""
     stripped = body.strip()
     if not stripped.startswith("## Code Review"):
         return False, "Gemini review body did not begin with the expected `## Code Review` heading."
@@ -237,7 +257,7 @@ def evaluate_pr(
     gate_app_bot_id: int,
     gemini_ignore_patterns: tuple[str, ...] = (),
 ) -> GateDecision:
-    """Pure decision function for Check Run conclusion and `APPROVE` / `DISMISS`."""
+    """Pure decision function for Check Run status/conclusion, `/gemini review` trigger, and `APPROVE` / `DISMISS`."""
     sha8 = ctx.head_sha[:8]
 
     active_gate_approvals = tuple(
@@ -255,40 +275,68 @@ def evaluate_pr(
         for r in ctx.reviews
     )
 
-    def _withhold(conclusion: str, title: str, summary: str) -> GateDecision:
+    def _withhold(
+        conclusion: str | None,
+        title: str,
+        summary: str,
+        *,
+        check_status: str = "completed",
+        request_gemini_review: bool = False,
+    ) -> GateDecision:
         return GateDecision(
             conclusion=conclusion,
             title=title,
             summary=summary,
             review_action="dismiss" if active_gate_approvals else "noop",
             dismiss_review_ids=active_gate_approvals,
+            check_status=check_status,
+            request_gemini_review=request_gemini_review,
         )
 
-    # 1. Trust boundary: same-repo branches authored by write/admin collaborators only.
-    if (
-        not ctx.head_repo_full_name
-        or ctx.head_repo_full_name != ctx.base_repo_full_name
-        or ctx.author_permission not in ("admin", "write")
-    ):
+    is_writer_or_admin = ctx.author_type == "User" and ctx.author_permission in ("admin", "write")
+    is_same_repo = bool(ctx.head_repo_full_name) and ctx.head_repo_full_name == ctx.base_repo_full_name
+    is_eligible_for_auto_gemini = ctx.author_type == "User" and (
+        is_writer_or_admin or ctx.author_has_prior_merged_pr
+    )
+
+    # 1. Bot-authored PRs require explicit human maintainer review.
+    if ctx.author_type != "User":
         return _withhold(
-            "neutral",
-            f"External or non-writer PR ({sha8}) — human review required",
+            "failure",
+            f"Automated PR author ({sha8}) — human review required",
             (
-                "Automatic Gemini approval is restricted to same-repository branches "
-                "authored by maintainers with write/admin access. A human maintainer "
-                "must review and approve this pull request."
+                f"Pull request author `{ctx.author_login}` is a `{ctx.author_type}` account. "
+                "Automated Gemini review and approval do not run automatically for bot-authored PRs. "
+                "A maintainer can comment `/gemini review` or merge using admin bypass after review."
             ),
         )
 
-    # 2. Draft PRs wait until ready for review.
+    # 2. First-time contributor gate (OpenTelemetry / CNCF model):
+    #    Authors without write access who have never had a PR merged in this repo
+    #    must be reviewed by a human maintainer before Gemini runs.
+    if not is_eligible_for_auto_gemini:
+        return _withhold(
+            "failure",
+            f"First-time contributor ({sha8}) — human review required",
+            (
+                f"`@{ctx.author_login}` has not previously had a pull request merged into "
+                f"`{ctx.base_repo_full_name}`.\n\n"
+                "- Automated Gemini Code Assist reviews only trigger automatically for returning "
+                "contributors with at least one prior merged PR (or repository maintainers).\n"
+                "- A human maintainer must review this first contribution (and may manually comment "
+                "`/gemini review` after inspecting the diff if desired)."
+            ),
+        )
+
+    # 3. Draft PRs wait until ready for review before spending Gemini quota.
     if ctx.draft:
         return _withhold(
             "failure",
             f"Draft pull request ({sha8})",
-            "Mark the pull request ready for review and comment `/gemini review`.",
+            "Mark the pull request ready for review to trigger Gemini Code Assist.",
         )
 
-    # 3. Fail closed on empty or truncated diffs.
+    # 4. Fail closed on empty or truncated diffs.
     if ctx.files_truncated or len(ctx.files) >= MAX_COMPARE_FILES:
         return _withhold(
             "failure",
@@ -311,7 +359,7 @@ def evaluate_pr(
             "Pull request exceeded the GraphQL review-thread pagination limit; failing closed.",
         )
 
-    # 4. Classify every touched path (both new path and previous path on renames).
+    # 5. Classify every touched path (both new path and previous path on renames).
     control_plane_hits: list[str] = []
     unreviewed_binary_or_large: list[str] = []
     reviewable_files: list[str] = []
@@ -330,7 +378,9 @@ def evaluate_pr(
             else:
                 reviewable_files.append(f.filename)
 
-    # 5. Whenever reviewable text files exist, require a valid Gemini review on head_sha.
+    # 6. Whenever reviewable text files exist, require a completed Gemini review on head_sha.
+    #    If none exists yet for this eligible author, automatically request `/gemini review`
+    #    exactly once per `head_sha` and keep the check run `in_progress` while Gemini runs.
     if reviewable_files:
         gemini_reviews_on_head = [
             r
@@ -341,15 +391,41 @@ def evaluate_pr(
             and r.commit_id == ctx.head_sha
         ]
         if not gemini_reviews_on_head:
+            if not ctx.review_requested_for_head:
+                return _withhold(
+                    None,
+                    f"Requesting Gemini Code Assist review on {sha8}",
+                    (
+                        f"Verified `@{ctx.author_login}` is eligible for automated review "
+                        f"and requested `/gemini review` for head commit `{ctx.head_sha}`.\n\n"
+                        "Waiting ~30–60 seconds for `gemini-code-assist[bot]` to publish its review."
+                    ),
+                    check_status="in_progress",
+                    request_gemini_review=True,
+                )
+            if (
+                ctx.review_request_age_seconds is not None
+                and ctx.review_request_age_seconds >= REVIEW_REQUEST_TIMEOUT_SECONDS
+            ):
+                return _withhold(
+                    "failure",
+                    f"Gemini Code Assist review timed out on {sha8}",
+                    (
+                        f"`/gemini review` was requested for `{ctx.head_sha}` over "
+                        f"{REVIEW_REQUEST_TIMEOUT_SECONDS // 60} minutes ago, but no completed "
+                        f"`gemini-code-assist[bot]` (ID `{GEMINI_BOT_ID}`) review was found.\n\n"
+                        "Comment `/gemini review` on the pull request to retry."
+                    ),
+                )
             return _withhold(
-                "failure",
+                None,
                 f"Awaiting Gemini Code Assist review on {sha8}",
                 (
-                    f"No completed `gemini-code-assist[bot]` (ID `{GEMINI_BOT_ID}`) review "
-                    f"was found for head commit `{ctx.head_sha}`.\n\n"
-                    "- On a newly opened PR, wait ~30 seconds for the automatic review.\n"
-                    "- After pushing new commits, comment `/gemini review` on the PR."
+                    f"`/gemini review` has already been requested for head commit `{ctx.head_sha}`.\n\n"
+                    "Waiting for `gemini-code-assist[bot]` to finish reviewing."
                 ),
+                check_status="in_progress",
+                request_gemini_review=False,
             )
 
         latest_review = gemini_reviews_on_head[-1]
@@ -361,14 +437,30 @@ def evaluate_pr(
                 f"{reason}\n\nRe-run `/gemini review` on the pull request.",
             )
 
-    # 6. Check unresolved Gemini review threads across the PR (including outdated ones).
     unresolved = [t for t in ctx.gemini_threads if not t.is_resolved]
 
-    # 7. Control-plane, binary/oversized, or 100%-ignored diffs never get auto-APPROVE.
-    #    Returning `neutral` (once any reviewable files have been reviewed by Gemini)
-    #    avoids deadlocking the zero-bypass `main` ruleset while withholding `APPROVE`
-    #    so classic branch protection requires deliberate human confirmation.
-    if control_plane_hits or unreviewed_binary_or_large or not reviewable_files:
+    # 7. Returning external contributor / fork PR: Gemini reviewed it automatically,
+    #    and merging still requires a human maintainer's sign-off.
+    if not is_same_repo or not is_writer_or_admin:
+        thread_note = (
+            f"Gemini left **{len(unresolved)}** unresolved inline thread(s)."
+            if unresolved
+            else "Gemini completed its review with **0 unresolved threads**."
+        )
+        return _withhold(
+            "failure",
+            f"External contributor PR reviewed ({sha8}) — maintainer merge required",
+            (
+                f"Returning contributor `@{ctx.author_login}` passed the prior-merged-PR check "
+                f"and `gemini-code-assist[bot]` reviewed `{ctx.head_sha}`. {thread_note}\n\n"
+                "Because this PR comes from an external contributor or fork, automatic merge "
+                "approval is withheld; a repository admin can merge after inspecting the changes."
+            ),
+        )
+
+    # 8. Control-plane or unignored binary/oversized files: block unprivileged auto-merge
+    #    (`failure`), allowing Repository Admins to merge deliberately via ruleset bypass.
+    if control_plane_hits or unreviewed_binary_or_large:
         reasons: list[str] = []
         if control_plane_hits:
             formatted = ", ".join(f"`{p}`" for p in control_plane_hits[:15])
@@ -376,32 +468,38 @@ def evaluate_pr(
         if unreviewed_binary_or_large:
             formatted = ", ".join(f"`{p}`" for p in unreviewed_binary_or_large[:15])
             reasons.append(f"- **Binary or patchless files not inspectable as text:** {formatted}")
-        if not reviewable_files:
-            reasons.append(
-                "- **No Gemini-reviewable files in diff:** every modified path is excluded "
-                "from Gemini Code Assist's diff view (`.github/workflows/**`, `.gemini/**`, "
-                "or `.gemini/config.yaml` `ignore_patterns`)."
-            )
         if unresolved:
             reasons.append(
-                f"- **Unresolved Gemini threads:** {len(unresolved)} (the `main` ruleset "
+                f"- **Unresolved Gemini threads:** {len(unresolved)} (the default-branch ruleset "
                 "blocks merge until every review conversation is resolved)."
             )
         return _withhold(
-            "neutral",
-            f"Human review required on {sha8} (auto-approval withheld)",
+            "failure",
+            f"Control-plane / binary diff on {sha8} — admin bypass required",
             (
-                "Automatic `APPROVE` was withheld because this pull request modifies paths "
+                "Automatic approval was withheld because this pull request modifies paths "
                 "outside automated review authority:\n\n"
                 + "\n".join(reasons)
-                + "\n\nReview these changes manually before merging."
+                + "\n\nRepository admins can merge after manual review using the GitHub UI "
+                "ruleset bypass checkbox (or `gh pr merge --admin`)."
             ),
         )
 
-    # 8. Normal reviewable PR with a clean Gemini review on head_sha.
-    #    If Gemini posted inline threads, Ruleset `required_review_thread_resolution`
-    #    blocks merging natively until every thread is resolved; we withhold `APPROVE`
-    #    until 0 unresolved threads remain.
+    # 9. Lockfile / ignored-only non-control-plane diffs (e.g., package-lock.json only):
+    #    return `neutral` so CI gates the change without deadlocking routine dependency bumps,
+    #    while withholding automatic `APPROVE`.
+    if not reviewable_files:
+        return _withhold(
+            "neutral",
+            f"Only Gemini-ignored files modified on {sha8}",
+            (
+                "Every modified path in this pull request matches `.gemini/config.yaml` "
+                "`ignore_patterns` (and no control-plane paths were touched). Automatic "
+                "`APPROVE` was skipped."
+            ),
+        )
+
+    # 10. Normal reviewable maintainer PR with a clean Gemini review on head_sha.
     if unresolved:
         paths = ", ".join(f"`{t.path}`" for t in unresolved[:10])
         return _withhold(
@@ -410,9 +508,9 @@ def evaluate_pr(
             (
                 f"`gemini-code-assist[bot]` reviewed `{ctx.head_sha}` and left "
                 f"**{len(unresolved)}** unresolved inline thread(s) ({paths}).\n\n"
-                "- The `main` ruleset blocks merging until all review threads are resolved.\n"
-                "- Fix the findings and run `/gemini review`, or resolve false-positive "
-                "threads and comment `/gemini-gate` if you want an automatic `APPROVE`."
+                "- The default-branch ruleset blocks merging until all review threads are resolved.\n"
+                "- Fix the findings (pushing a new commit automatically triggers a fresh Gemini review), "
+                "or click **Resolve conversation** on false-positive threads to unlock merging immediately."
             ),
         )
 
@@ -431,6 +529,8 @@ def evaluate_pr(
         ),
         review_action="noop" if current_sha_approved else "approve",
         approval_body=None if current_sha_approved else approval_note,
+        check_status="completed",
+        request_gemini_review=False,
     )
 
 
@@ -485,7 +585,7 @@ class GitHubClient:
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {self._token}",
                 "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "brightops-gemini-gate/1.0",
+                "User-Agent": "gemini-review-gate/2.0",
                 **({"Content-Type": "application/json"} if data is not None else {}),
             },
         )
@@ -504,12 +604,13 @@ class GitHubClient:
         return res["data"]
 
 
-def mint_installation_client(app_id: str, private_key_pem: str, repo_full_name: str) -> tuple[GitHubClient, int]:
-    """Exchange App JWT for a repo-scoped installation token and resolve the App's Bot user ID."""
+def mint_installation_client(app_id: str, private_key_pem: str, repo_full_name: str) -> tuple[GitHubClient, int, int]:
+    """Exchange App JWT for a repo-scoped installation token and resolve `(numeric_app_id, bot_user_id)`."""
     owner, repo = repo_full_name.split("/", 1)
     app_jwt = mint_app_jwt(app_id, private_key_pem)
     jwt_client = GitHubClient(app_jwt)
     app_info = jwt_client.request("GET", "/app")
+    numeric_app_id = int(app_info["id"])
     slug = app_info["slug"]
     inst = jwt_client.request("GET", f"/repos/{owner}/{repo}/installation")
     inst_id = inst["id"]
@@ -529,7 +630,7 @@ def mint_installation_client(app_id: str, private_key_pem: str, repo_full_name: 
     bot_user = client.request("GET", f"/users/{urllib.parse.quote(slug + '[bot]')}")
     if bot_user.get("type") != "Bot" or not isinstance(bot_user.get("id"), int):
         raise RuntimeError(f"Could not resolve Bot user ID for {slug}[bot]")
-    return client, int(bot_user["id"])
+    return client, numeric_app_id, int(bot_user["id"])
 
 
 def resolve_target_pr_numbers(
@@ -629,8 +730,49 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
 }
 """
 
+_PRIOR_MERGED_PR_QUERY = """
+query($searchQuery: String!) {
+  search(type: ISSUE, query: $searchQuery, first: 1) {
+    issueCount
+  }
+}
+"""
 
-def fetch_pr_context(gh: GitHubClient, repo_full_name: str, pr_number: int) -> PullRequestContext:
+
+def _parse_iso_timestamp(raw: str) -> dt.datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def has_prior_merged_pr(
+    gh: GitHubClient,
+    repo_full_name: str,
+    author_login: str,
+    author_association: str,
+) -> bool:
+    """Verify an external contributor has >= 1 previously merged PR in `repo_full_name`."""
+    if not author_login or author_association in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"):
+        return False
+    query = f"repo:{repo_full_name} is:pr is:merged author:{author_login}"
+    data = gh.graphql(_PRIOR_MERGED_PR_QUERY, {"searchQuery": query})
+    count = int((((data or {}).get("search") or {}).get("issueCount")) or 0)
+    return count >= 1
+
+
+def fetch_pr_context(
+    gh: GitHubClient,
+    repo_full_name: str,
+    pr_number: int,
+    *,
+    gate_app_bot_id: int = 0,
+) -> PullRequestContext:
     owner, repo = repo_full_name.split("/", 1)
     pr = gh.request("GET", f"/repos/{owner}/{repo}/pulls/{pr_number}")
     head = pr.get("head") or {}
@@ -641,9 +783,11 @@ def fetch_pr_context(gh: GitHubClient, repo_full_name: str, pr_number: int) -> P
     base_repo_full = str(((base.get("repo") or {}).get("full_name")) or "")
     author = pr.get("user") or {}
     author_login = str(author.get("login") or "")
+    author_type = str(author.get("type") or "User")
+    author_association = str(pr.get("author_association") or "NONE")
 
     author_perm = "none"
-    if author_login and author.get("type") == "User":
+    if author_login and author_type == "User":
         try:
             perm_data = gh.request(
                 "GET",
@@ -652,6 +796,13 @@ def fetch_pr_context(gh: GitHubClient, repo_full_name: str, pr_number: int) -> P
             author_perm = str(perm_data.get("permission") or "none")
         except RuntimeError:
             author_perm = "none"
+
+    if author_type != "User":
+        prior_merged = False
+    elif author_perm in ("admin", "write"):
+        prior_merged = True
+    else:
+        prior_merged = has_prior_merged_pr(gh, repo_full_name, author_login, author_association)
 
     files: list[ChangedFile] = []
     files_truncated = False
@@ -703,6 +854,36 @@ def fetch_pr_context(gh: GitHubClient, repo_full_name: str, pr_number: int) -> P
         if len(batch) < 100:
             break
 
+    # Check whether `/gemini review` has already been auto-requested for `head_sha`.
+    marker = format_review_request_marker(head_sha)
+    trusted_requester_bot_ids = {GITHUB_ACTIONS_BOT_ID}
+    if gate_app_bot_id:
+        trusted_requester_bot_ids.add(gate_app_bot_id)
+    review_requested = False
+    request_age_seconds: int | None = None
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    for page in range(1, 6):
+        comments = gh.request(
+            "GET",
+            f"/repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100&page={page}",
+        )
+        if not comments:
+            break
+        for c in comments:
+            cu = c.get("user") or {}
+            body = str(c.get("body") or "")
+            if (
+                cu.get("type") == "Bot"
+                and cu.get("id") in trusted_requester_bot_ids
+                and marker in body
+            ):
+                review_requested = True
+                ts = _parse_iso_timestamp(str(c.get("created_at") or ""))
+                if ts is not None:
+                    request_age_seconds = max(0, int((now_utc - ts).total_seconds()))
+        if len(comments) < 100:
+            break
+
     gemini_threads: list[GeminiThread] = []
     threads_truncated = False
     cursor: str | None = None
@@ -751,7 +932,57 @@ def fetch_pr_context(gh: GitHubClient, repo_full_name: str, pr_number: int) -> P
         reviews=tuple(reviews),
         gemini_threads=tuple(gemini_threads),
         threads_truncated=threads_truncated,
+        author_type=author_type,
+        author_association=author_association,
+        author_has_prior_merged_pr=prior_merged,
+        review_requested_for_head=review_requested,
+        review_request_age_seconds=request_age_seconds,
     )
+
+
+def upsert_check_run(
+    gh: GitHubClient,
+    repo_full_name: str,
+    *,
+    gate_app_id: int,
+    head_sha: str,
+    decision: GateDecision,
+) -> None:
+    """Update an existing `Gemini review gate` Check Run on `head_sha` in-place, or create one."""
+    owner, repo = repo_full_name.split("/", 1)
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload: dict[str, Any] = {
+        "name": CHECK_RUN_NAME,
+        "head_sha": head_sha,
+        "status": decision.check_status,
+        "output": {
+            "title": decision.title[:255],
+            "summary": decision.summary,
+        },
+    }
+    if decision.check_status == "completed":
+        payload["completed_at"] = now_iso
+        payload["conclusion"] = decision.conclusion or "failure"
+
+    existing_id: int | None = None
+    if gate_app_id:
+        listing = gh.request(
+            "GET",
+            f"/repos/{owner}/{repo}/commits/{urllib.parse.quote(head_sha)}/check-runs"
+            f"?check_name={urllib.parse.quote(CHECK_RUN_NAME)}&per_page=20",
+        )
+        for cr in listing.get("check_runs") or []:
+            app = cr.get("app") or {}
+            if app.get("id") == gate_app_id and isinstance(cr.get("id"), int):
+                existing_id = int(cr["id"])
+                break
+
+    if existing_id is not None:
+        patch_body = dict(payload)
+        patch_body.pop("head_sha", None)
+        gh.request("PATCH", f"/repos/{owner}/{repo}/check-runs/{existing_id}", patch_body)
+    else:
+        gh.request("POST", f"/repos/{owner}/{repo}/check-runs", payload)
 
 
 def apply_decision(
@@ -759,6 +990,9 @@ def apply_decision(
     repo_full_name: str,
     ctx: PullRequestContext,
     decision: GateDecision,
+    *,
+    gate_app_id: int = 0,
+    comment_gh: GitHubClient | None = None,
 ) -> None:
     owner, repo = repo_full_name.split("/", 1)
 
@@ -770,7 +1004,6 @@ def apply_decision(
                 {"message": f"Superseded on {ctx.head_sha[:8]}: {decision.title}"},
             )
     elif decision.review_action == "approve":
-        # Re-verify PR state and exact head SHA immediately before approving (TOCTOU guard).
         fresh_pr = gh.request("GET", f"/repos/{owner}/{repo}/pulls/{ctx.number}")
         fresh_sha = str(((fresh_pr.get("head") or {}).get("sha")) or "")
         if fresh_pr.get("state") != "open" or fresh_pr.get("draft") or fresh_sha != ctx.head_sha:
@@ -786,21 +1019,34 @@ def apply_decision(
             },
         )
 
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    gh.request(
-        "POST",
-        f"/repos/{owner}/{repo}/check-runs",
-        {
-            "name": CHECK_RUN_NAME,
-            "head_sha": ctx.head_sha,
-            "status": "completed",
-            "completed_at": now_iso,
-            "conclusion": decision.conclusion,
-            "output": {
-                "title": decision.title[:255],
-                "summary": decision.summary,
-            },
-        },
+    if decision.request_gemini_review:
+        fresh_pr = gh.request("GET", f"/repos/{owner}/{repo}/pulls/{ctx.number}")
+        fresh_sha = str(((fresh_pr.get("head") or {}).get("sha")) or "")
+        if fresh_pr.get("state") == "open" and not fresh_pr.get("draft") and fresh_sha == ctx.head_sha:
+            poster = comment_gh or gh
+            comment_body = f"/gemini review\n\n{format_review_request_marker(ctx.head_sha)}"
+            try:
+                poster.request(
+                    "POST",
+                    f"/repos/{owner}/{repo}/issues/{ctx.number}/comments",
+                    {"body": comment_body},
+                )
+            except RuntimeError:
+                if poster is not gh:
+                    gh.request(
+                        "POST",
+                        f"/repos/{owner}/{repo}/issues/{ctx.number}/comments",
+                        {"body": comment_body},
+                    )
+                else:
+                    raise
+
+    upsert_check_run(
+        gh,
+        repo_full_name,
+        gate_app_id=gate_app_id,
+        head_sha=ctx.head_sha,
+        decision=decision,
     )
 
 
@@ -810,6 +1056,7 @@ def main() -> int:
     event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
     app_id = os.environ.get("GEMINI_GATE_APP_ID", "").strip()
     private_key = os.environ.get("GEMINI_GATE_PRIVATE_KEY", "").strip()
+    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
 
     if not repo_full_name or "/" not in repo_full_name:
         sys.exit("gemini-gate: GITHUB_REPOSITORY must be set to owner/repo")
@@ -819,7 +1066,8 @@ def main() -> int:
         sys.exit("gemini-gate: GEMINI_GATE_APP_ID and GEMINI_GATE_PRIVATE_KEY are required")
 
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-    gh, gate_bot_id = mint_installation_client(app_id, private_key, repo_full_name)
+    gh, numeric_app_id, gate_bot_id = mint_installation_client(app_id, private_key, repo_full_name)
+    comment_gh = GitHubClient(github_token) if github_token else None
     pr_numbers = resolve_target_pr_numbers(gh, repo_full_name, event_name, event)
     if not pr_numbers:
         print(f"gemini-gate: no target open pull request for {event_name}; nothing to do.")
@@ -829,7 +1077,7 @@ def main() -> int:
     ignore_patterns = load_gemini_ignore_patterns(root / ".gemini" / "config.yaml")
 
     for num in pr_numbers:
-        ctx = fetch_pr_context(gh, repo_full_name, num)
+        ctx = fetch_pr_context(gh, repo_full_name, num, gate_app_bot_id=gate_bot_id)
         if ctx.state != "open":
             print(f"gemini-gate: PR #{num} is {ctx.state}; skipping.")
             continue
@@ -838,10 +1086,18 @@ def main() -> int:
             gate_app_bot_id=gate_bot_id,
             gemini_ignore_patterns=ignore_patterns,
         )
-        apply_decision(gh, repo_full_name, ctx, decision)
+        apply_decision(
+            gh,
+            repo_full_name,
+            ctx,
+            decision,
+            gate_app_id=numeric_app_id,
+            comment_gh=comment_gh,
+        )
         print(
             f"gemini-gate: PR #{num} ({ctx.head_sha[:8]}) -> "
-            f"check={decision.conclusion}, review={decision.review_action}: {decision.title}"
+            f"status={decision.check_status}, check={decision.conclusion}, "
+            f"trigger_gemini={decision.request_gemini_review}, review={decision.review_action}: {decision.title}"
         )
     return 0
 
