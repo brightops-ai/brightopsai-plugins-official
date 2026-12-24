@@ -355,9 +355,10 @@ included, can push to `main` directly, force-push it or delete it.
 locked to the `main`-only `gemini-gate` environment: `.gemini/config.yaml`
 disables automatic `pull_request_opened` webhooks so first-time external
 contributors require human review first under GitHub's
-`first_time_contributors` policy, while the gate automatically posts
-`/gemini review` once per head commit for maintainers and returning
-contributors with at least one prior merged PR. Clean non-control-plane
+`first_time_contributors` policy. A maintainer comments `/gemini review`
+from their own account once per head commit; the gate stays red until
+Gemini has reviewed that commit, and never asks itself because Gemini does
+not answer bot accounts. Clean non-control-plane
 same-repo PRs pass automatically once all Gemini threads are resolved;
 control-plane or unignored binary diffs fail the gate check so a
 Repository Admin must confirm merge deliberately via ruleset bypass.)
