@@ -639,9 +639,10 @@ def dashboard(run: Run, cache: dict[str, Path]) -> tuple[str, str]:
     expect(f"dashboard ready at {folder}" in text, f"no path in: {text[-300:]}")
     header = (plugin / "skills/marketplace-scout/examples/sample-output.csv").read_text().split("\n")[0]
     programs.listings(folder / "public/data", header.split(","))
-    (folder / "src/App.tsx").write_text((folder / "src/App.tsx").read_text() + "// my edit\n")
+    app = run.inside(folder / "src/App.tsx")
+    app.write_text(app.read_text() + "// my edit\n")
     run.call(script, cwd=empty, env=env)
-    expect("// my edit" in (folder / "src/App.tsx").read_text(), "a second run overwrote the user's edit")
+    expect("// my edit" in run.inside(folder / "src/App.tsx").read_text(), "a second run overwrote the user's edit")
     run.call("npm", "run", "build", cwd=folder)
     lint = json.loads(run.outcome("npx", "eslint", ".", "-f", "json", cwd=folder)[1])
     found = [(Path(f["filePath"]).name, m["ruleId"]) for f in lint for m in f["messages"]]

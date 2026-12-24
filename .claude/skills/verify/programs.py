@@ -148,10 +148,10 @@ def dream(kit: Kit) -> str:
     }
 
     def files() -> dict[str, str]:
-        return {p.name: p.read_text() for p in memory.glob("*.md")}
+        return {p.name: kit.run.inside(p).read_text() for p in memory.glob("*.md")}
 
     for name, text in before.items():
-        (memory / name).write_text(text)
+        kit.run.inside(memory / name).write_text(text)
     defects = ["dead-index-entry", "duplicate-index-entry", "invalid-type", "unreachable-memory", "unreachable-memory"]
     same(sorted(f["check"] for f in call("audit")["findings"]), defects, "audit")
     call("fix", "--dry-run")
@@ -169,7 +169,7 @@ def dream(kit: Kit) -> str:
     same([i["title"] for i in call("approved", overview)["approved"]], ["Do it"], "approved")
     sent = call("deliver", "--summary-file", overview, "--destination", "file")
     copy = kit.run.inside(sent["detail"])
-    expect(copy.read_text() == overview.read_text() and data in copy.parents, "deliver")
+    expect(copy.read_text() == kit.run.inside(overview).read_text() and data in copy.parents, "deliver")
     expect(not call("deliver", "--summary-file", overview, "--destination", "command", code=2)["ok"], "deliver")
     return "Claude Code's own memory folder found; sessions digested, memory repaired and restored"
 
@@ -202,7 +202,7 @@ def blast_radius(kit: Kit) -> str:
     text = kit.run.call("python3", strip, "AGENTS.md", cwd=repo)
     expect("AGENTS.md:1:3 U+200B" in text and "U+200D" not in text, f"hidden characters: {text}")
     kit.run.call("python3", strip, "AGENTS.md", "--apply", cwd=repo)
-    same((repo / "AGENTS.md").read_text(), "be careful \U0001f469\u200d\U0001f4bb\n", "stripped file")
+    same(kit.run.inside(repo / "AGENTS.md").read_text(), "be careful \U0001f469\u200d\U0001f4bb\n", "stripped file")
     kit.run.call("python3", strip, "../home", cwd=repo, code=2)
     return "three planted hazards found, no password printed, one hidden character removed"
 
@@ -217,7 +217,7 @@ def spawn_session(kit: Kit) -> str:
     text = kit.run.call(script, "verify-plan", "--dir", repo, "--dry-run", env=env)
     expect("claude --permission-mode acceptEdits --remote-control verify-plan" in text, f"plan: {text}")
     expect("NOT trusted" not in text, f"a trusted folder was called untrusted: {text}")
-    config.write_text("{}")
+    kit.run.inside(config).write_text("{}")
     expect("NOT trusted" in kit.run.call(script, "verify-plan", "-C", repo, "-n", env=env), "untrusted folder")
     kit.run.call(script, "bad name;", "--dir", repo, "--dry-run", env=env, code=2)
     kit.run.call(script, "verify-plan", "--dir", repo, "-b", "--trust-folder", "-n", env=env, code=2)
@@ -237,18 +237,18 @@ def t3_sync(kit: Kit) -> str:
     refs.write_text("# made up\nAPI_KEY=op://vault/item/field\n")
     env = {"T3CODE_HOME": str(folder), "T3_OP_ENV": str(refs)}
     kit.run.call("python3", script, "--dry-run", "codex", env=env)
-    same(settings.read_text(), original, "settings after a dry run")
+    same(kit.run.inside(settings).read_text(), original, "settings after a dry run")
     kit.run.call("python3", script, "codex", env=env)
-    now = json.loads(settings.read_text())
+    now = json.loads(kit.run.inside(settings).read_text())
     added = {"provider": "onepassword", "reference": "op://vault/item/field"}
     variables = now["providerInstances"]["codex"]["environment"]
     same((variables[0], variables[1]["name"], variables[1]["secret"]), (mine, "API_KEY", added), "variables")
     same((now["theme"], now["providerInstances"]["other"]), ("dark", {}), "everything else")
-    same([p.read_text() for p in settings.parent.glob("*.bak-*")], [original], "backup")
+    same([kit.run.inside(p).read_text() for p in settings.parent.glob("*.bak-*")], [original], "backup")
     kit.run.call("python3", script, "--remove-all", "codex", env=env)
-    now = json.loads(settings.read_text())
+    now = json.loads(kit.run.inside(settings).read_text())
     same(now["providerInstances"]["codex"]["environment"], [mine], "variables after --remove-all")
-    refs.write_text("API_KEY=literal-secret\n")
+    kit.run.inside(refs).write_text("API_KEY=literal-secret\n")
     text = kit.run.call("python3", script, "codex", env=env, code=1)
     expect("op.env:1:" in text and "literal-secret" not in text, f"literal value: {text}")
     return "references added, other settings and a backup kept, removed again"
@@ -267,11 +267,11 @@ def t3_restart(kit: Kit) -> str:
     arguments = ["--notify", "thread-1", "--log", log, "--dry-run", "--", "/bin/echo", "private words"]
     expect("detached; dry run" in kit.run.call("sh", script, *arguments, env=env), "did not detach")
     kit.run.call("bash", "-c", f"for i in {{1..50}}; do grep -q ^result: '{log}' && exit; sleep 0.1; done; exit 1")
-    text = log.read_text()
+    text = kit.run.inside(log).read_text()
     expect("result: dry-run" in text and "app state now: true" in text, f"log: {text}")
     expect("private words" not in text, "the log shows the command's arguments")
     same(sorted(p.name for p in folder.glob("*.calls")), ["osascript.calls"], "programs called")
-    expect("quit" not in (folder / "osascript.calls").read_text(), "a dry run asked the app to quit")
+    expect("quit" not in kit.run.inside(folder / "osascript.calls").read_text(), "a dry run asked the app to quit")
     return "detached and logged; nothing quit, opened or sent"
 
 
@@ -387,7 +387,7 @@ def print_audit(kit: Kit) -> str:
         # The table top, 60 x 4 mm: area 240, I = 60 * 4^3 / 12, S = I / 2.
         same((neck["neck_area_mm2"], neck["neck_i_min_mm4"], neck["s_min_mm3"]), (240.0, 320.0, 160.0), "neck")
 
-    change = json.loads((folder / "compare/audit.json").read_text())["comparison"]["metrics_diff"]
+    change = json.loads(kit.run.inside(folder / "compare/audit.json").read_text())["comparison"]["metrics_diff"]
     same([change["floating_islands"][k] for k in ("before", "after")], [1, 0], "islands before and after")
     text = kit.run.call(*here[:2], folder / "none.stl", code=1)
     expect(text.startswith("Error:"), f"a missing file: {text[-200:]}")
