@@ -26,3 +26,6 @@ __pycache__/
 !.env.example
 *.pem
 *.key
+
+# Logs and screenshots of the verify skill (.claude/skills/verify), and playwright-cli's own files
+.playwright-cli/

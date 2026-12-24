@@ -14,15 +14,24 @@ export function useListings(csvUrl: string) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
+  // Another search starts from a clean state, set before anything of the old one is drawn again.
+  const [currentUrl, setCurrentUrl] = useState(csvUrl)
+  if (currentUrl !== csvUrl) {
+    setCurrentUrl(csvUrl)
     setLoading(true)
     setError(null)
     setSelectedListing(null)
     setFilters(createDefaultFilters())
+  }
+
+  useEffect(() => {
+    // An answer that arrives after another search was chosen must not replace that one's.
+    let stale = false
     loadListingsFromCsv(csvUrl)
-      .then(setAllListings)
-      .catch(e => setError(e instanceof Error ? e.message : 'Failed to load CSV'))
-      .finally(() => setLoading(false))
+      .then(listings => { if (!stale) setAllListings(listings) })
+      .catch(e => { if (!stale) setError(e instanceof Error ? e.message : 'Failed to load CSV') })
+      .finally(() => { if (!stale) setLoading(false) })
+    return () => { stale = true }
   }, [csvUrl])
 
   const filteredListings = useMemo(
@@ -96,15 +105,13 @@ export function useListings(csvUrl: string) {
   }, [])
 
   const toggleSort = useCallback((field: keyof Listing) => {
-    setSortField(prev => {
-      if (prev === field) {
-        setSortAsc(a => !a)
-        return prev
-      }
+    if (field === sortField) {
+      setSortAsc(asc => !asc)
+    } else {
+      setSortField(field)
       setSortAsc(true)
-      return field
-    })
-  }, [])
+    }
+  }, [sortField])
 
   return {
     allListings,

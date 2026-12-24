@@ -812,6 +812,7 @@ a:hover {
 
 .listing-grid-sort {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-family: var(--font-mono);
@@ -1458,6 +1459,25 @@ select.input {
 /* ──────────────────────────────────────────────
    Responsive — Small screens
    ────────────────────────────────────────────── */
+
+/* A phone, upright or on its side, is too low for a list that scrolls below a fixed header and sums:
+   nothing would be left for it. There the whole page scrolls instead. */
+@media (max-width: 480px), (max-height: 640px) {
+  .app-shell {
+    height: auto;
+    min-height: 100vh;
+  }
+
+  .app-main-area,
+  .main-content {
+    overflow: visible;
+  }
+
+  .main-content {
+    min-width: 0;
+  }
+}
+
 @media (max-width: 480px) {
   .sidebar {
     display: none;

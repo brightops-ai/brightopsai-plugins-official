@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-24
+
+### Fixed
+
+- Dashboard: on a phone, upright or on its side, the list of finds was 0 px
+  high. On a screen that small the whole page now scrolls.
+- Dashboard: a second click on a table column did not reverse the order.
+- Dashboard: the chosen search tab and filter chips looked like the others.
+- Dashboard: a listing with `vendor_price` 0, which the CSV schema asks for
+  when it is unknown, showed a stray "0" in its details.
+- Dashboard: a slow answer for one search could replace the listings of the
+  search chosen after it.
+- Dashboard: a card could not be opened from the keyboard, and its Scout
+  button did nothing. Enter or Space on a card opens its details, and so does
+  the Scout button, by mouse or keyboard.
+- Dashboard: `npm run lint` reports no error.
+
+### Security
+
+- The dashboard's lockfile moves `cross-spawn` from 7.0.6 to 7.1.2 and the
+  `minimatch` 11 copy from 11.0.9 to 11.0.10, which clears every advisory
+  `npm audit` reported. Both are used only by lint. `package.json` is unchanged.
+
+### Notes
+
+- A dashboard that already exists is never overwritten, so it does not get
+  these fixes. To get them, move `${CLAUDE_PLUGIN_DATA}/dashboard` aside and run
+  the skill again, then copy `public/data/` back from the old one.
+
 ## [1.3.1] - 2026-11-22
 
 ### Security

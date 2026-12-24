@@ -108,6 +108,23 @@
         "orchestration",
         "macos"
       ]
+    },
+    {
+      "name": "print-audit",
+      "source": "./plugins/print-audit",
+      "description": "Audit 3D print models (.3mf, .stl, .obj) for FDM printability, Bambu Studio slicer warnings, floating islands, overhangs, and anisotropic statics, with quantified % delta fix tables and a local 3D viewer.",
+      "category": "development",
+      "tags": [
+        "3d-printing",
+        "fdm",
+        "bambu-studio",
+        "stl",
+        "3mf",
+        "cad",
+        "dfm",
+        "statics",
+        "threejs"
+      ]
     }
   ]
 }

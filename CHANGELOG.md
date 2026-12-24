@@ -11,6 +11,23 @@ rather than numbered.
 
 ## [Unreleased]
 
+### Changed
+
+- `Gemini review gate` (`scripts/gemini_gate.py`,
+  `.github/workflows/gemini-gate.yml`): no longer posts `/gemini review`,
+  which Gemini ignores from bot accounts, and no longer leaves the check
+  pending. It fails until Gemini has reviewed the head commit, then updates
+  by itself. A maintainer comments `/gemini review` once per head commit.
+- `Gemini review gate` (`scripts/gemini_gate.py`, `.gemini/config.yaml`,
+  `.github/workflows/gemini-gate.yml`): disables unfiltered
+  `pull_request_opened` Gemini webhooks and gates automated `/gemini review`
+  requests on prior merged pull-request history (OpenTelemetry / CNCF
+  first-time contributor model), upserts a single `in_progress` → `completed`
+  check run per head commit across opens and `synchronize` pushes, and fails
+  control-plane diffs cleanly under the ruleset-native `main` gate (dropping
+  classic branch protection's bot-ignoring review count in favor of Repository
+  Admin pull-request bypass on control-plane changes).
+
 ### Fixed
 
 - `scripts/install-hooks.sh` reports the hooks active only when both
@@ -102,6 +119,13 @@ rather than numbered.
 
 ### Changed
 
+- Root `README.md` now displays the adaptive light/dark Retro BrightOps
+  Header Lockup SVGs (`assets/brightops-logo-light.svg`,
+  `assets/brightops-logo-dark.svg`) in place of the external
+  `logo-bulb-sm.png` image, expands the `brightops-ai-skills` summary to list
+  all 8 skills, and notes cross-harness Agent Skills support. `SECURITY.md`,
+  `CONTRIBUTING.md`, and `CLAUDE.md` are updated to cover `t3-code` and
+  `print-audit`.
 - `main` is covered by a repository ruleset with an empty bypass list. A
   change lands only through a pull request whose `Packaging gates` check has
   passed; direct pushes, force-pushes and deletion of `main` are refused for
@@ -151,6 +175,18 @@ rather than numbered.
 
 ### Added
 
+- `.gemini/config.yaml`, `.gemini/styleguide.md`, `scripts/gemini_gate.py`,
+  `.github/workflows/gemini-review-trigger.yml` and
+  `.github/workflows/gemini-gate.yml`: configure Gemini Code Assist
+  pull-request summaries and reviews (`MEDIUM` severity floor, 10-comment cap,
+  lockfile/cache/fixture `ignore_patterns`, repo-specific review guide) plus a
+  default-branch review and approval gate backed by a dedicated private GitHub
+  App in the `main`-locked `gemini-gate` environment. The gate matches
+  `gemini-code-assist[bot]` by numeric Bot ID (`176961590`), auto-approves
+  clean same-repo pull requests on the exact head commit, withholds automatic
+  approval on control-plane or unreviewed paths, and pairs with required
+  check-run and review-thread-resolution rules in the `main` ruleset
+  (`scripts/tests/test_gemini_gate.py`).
 - `scripts/test-support/`: a sandbox guard that every test suite loads before
   its first test (`sandbox-guard.bash` for bats, `sandbox_guard.py` for the
   Python suites). It points `HOME` at a fresh temp directory, defaults
@@ -188,6 +224,9 @@ rather than numbered.
   tree scan on pull requests and `main`.
 - `t3-code` plugin (0.1.0): `restart` and `1password-secrets` skills for the
   T3 Code desktop app on macOS.
+- `print-audit` plugin (0.1.0): cross-harness `print-audit` skill for 3D
+  printability, Bambu Studio two-pass CLI probing, FDM anisotropic statics,
+  expected `%` delta fix tables, and an offline Three.js 3D viewer.
 
 ## [2026-09-05] - Plugin READMEs
 

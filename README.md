@@ -1,11 +1,15 @@
 <p align="center">
-  <img src="https://brightopsinc.ai/logo-bulb-sm.png" alt="BrightOps AI" width="80" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brightops-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brightops-logo-light.svg" />
+    <img src="assets/brightops-logo-light.svg" alt="BrightOps AI" width="280" />
+  </picture>
 </p>
 
 <h1 align="center">BrightOps AI Plugins</h1>
 
 <p align="center">
-  Official plugin marketplace for <a href="https://claude.ai/code">Claude Code</a> by <a href="https://brightopsinc.ai/">BrightOps AI</a>.
+  Official plugin marketplace for <a href="https://claude.ai/code">Claude Code</a> (plus portable Agent Skills for Codex, Antigravity, and compatible harnesses) by <a href="https://brightopsinc.ai/">BrightOps AI</a>.
 </p>
 
 <p align="center">
@@ -20,10 +24,11 @@
 |--------|---------|-------------|
 | **[1password](plugins/1password)** | 1.3.0 | Use the 1Password CLI (`op`) to read, inject, and manage secrets mid-session. Covers authentication, retrieval, injection, storage, and SSH keys via the 1Password SSH agent. |
 | **[agent-teams](plugins/agent-teams)** | 1.2.3 | Deprecated; a replacement skill will be published separately. Orchestrate multi-agent Claude Code teams for parallel research, review, debugging, and feature development. |
-| **[marketplace-scout](plugins/marketplace-scout)** | 1.3.1 | Search Facebook Marketplace for products, analyze listings with market research, grade them A+ through F, save to CSV, and serve an interactive dashboard. Supports deal-finding and resale arbitrage. |
+| **[marketplace-scout](plugins/marketplace-scout)** | 1.3.2 | Search Facebook Marketplace for products, analyze listings with market research, grade them A+ through F, save to CSV, and serve an interactive dashboard. Supports deal-finding and resale arbitrage. |
 | **[adversarial-review](plugins/adversarial-review)** | 1.5.0 | Use Grok (`grok.com`) as an adversarial reviewer to stress-test plans, designs, and working documents via Playwright browser automation. |
 | **[brightops-ai-skills](plugins/brightops-ai-skills)** | 1.6.0 | BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, and auditing a repo and dev setup for agent blast radius. |
 | **[t3-code](plugins/t3-code)** | 0.1.0 | Operate the T3 Code desktop app from inside its own agent threads: restart it without losing other threads' work, and give every session 1Password secrets through a service account and op:// references. |
+| **[print-audit](plugins/print-audit)** | 0.1.0 | Audit 3D print models (.3mf, .stl, .obj) for FDM printability, Bambu Studio slicer warnings, floating islands, overhangs, and anisotropic statics, with quantified % delta fix tables and a local 3D viewer. |
 
 Install commands, namespaced invoke names, prerequisites, data directories, and
 uninstall behaviour are in each plugin's `README.md` (linked under Plugin
@@ -88,9 +93,12 @@ See [plugins/adversarial-review/README.md](plugins/adversarial-review/README.md)
 
 ### brightops-ai-skills
 
-Workflow skills in one plugin: prompt shaping, memory consolidation,
-verified session spawn, and a blast-radius safety audit of a repo and dev
-setup. Invoke by namespaced name, for example
+Eight workflow skills in one plugin: prompt shaping (`improve-prompt`,
+`calibrate-style`), memory consolidation and auditing (`dream`,
+`improve-memory`), transcript episode extraction (`session-analysis`),
+run-summary delivery (`send-result`), verified tmux session spawning
+(`spawn-session`), and a portable cross-harness blast-radius safety audit
+(`blast-radius-audit`). Invoke by namespaced name, for example
 `/brightops-ai-skills:improve-prompt`. Dream scheduling needs Claude Code
 v2.1.196+. See [plugins/brightops-ai-skills/README.md](plugins/brightops-ai-skills/README.md).
 
@@ -99,6 +107,13 @@ v2.1.196+. See [plugins/brightops-ai-skills/README.md](plugins/brightops-ai-skil
 Restart the T3 Code desktop app from inside a thread without losing other
 threads' work, and give every session 1Password secrets (macOS only).
 See [plugins/t3-code/README.md](plugins/t3-code/README.md).
+
+### print-audit
+
+Cross-harness 3D printability, Bambu Studio two-pass slicer probing, and FDM
+anisotropic statics with quantified `%` delta fix tables and an offline Three.js
+3D viewer.
+See [plugins/print-audit/README.md](plugins/print-audit/README.md).
 
 ## Contributing
 

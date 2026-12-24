@@ -1,7 +1,8 @@
 # Security
 
 This repository is a public MIT marketplace. It ships 1Password CLI workflows,
-Facebook Marketplace browsing via Playwright, and document upload to grok.com.
+Facebook Marketplace browsing via Playwright, document upload to grok.com,
+macOS T3 Code desktop automation, and a local loopback 3D print audit server.
 
 ## Reporting a vulnerability
 
@@ -119,6 +120,29 @@ skill does pre-approve; the explicit answer is the only gate on it. The
 confirmations are instructions to the agent and the permission is a default
 the user can change; neither is a technical boundary, and an upload cannot be
 recalled.
+
+## t3-code
+
+`t3-code` operates the local T3 Code desktop app on macOS. Its
+`1password-secrets` skill stores a 1Password service-account token in the
+macOS Keychain (or `0600` `service.env` for background-service mode) without
+printing token values, writes only `op://` secret references to
+`~/.config/claude/op.env`, and keeps `0600` backups before modifying T3 Code
+`settings.json`. Its `restart` skill uses a detached local script to restart
+only the local desktop app after pausing busy threads.
+
+## print-audit
+
+`print-audit` analyzes local `.3mf`, `.stl`, and `.obj` files offline and
+optionally invokes a local Bambu Studio CLI binary in a temporary directory
+with `--datadir` isolated from user preferences. Its optional local report
+viewer (`serve_report.py`) binds exclusively to loopback (`127.0.0.1`),
+enforces loopback `Host` + bound-port validation and same-origin
+`Origin` / `Sec-Fetch-Site` checks on every route (`403` otherwise) to block
+DNS-rebinding and cross-site requests, and requires
+`Content-Type: application/json` (`415` otherwise) on `POST /api/export-plan`.
+All viewer assets (including vendored Three.js) are served locally with zero
+outbound network calls.
 
 ## Secret scanning in this repository
 

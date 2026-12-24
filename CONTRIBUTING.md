@@ -294,17 +294,33 @@ whole, and a one-part run touches nothing that belongs to the other. Needs
 cd plugins/brightops-ai-skills && python3 -m unittest discover -s tests -t .
 ```
 
+### print-audit (Python unittest, stdlib + optional geometry stack)
+
+Tests the 3D geometry, Bambu Studio CLI integration helpers, statics engine,
+and loopback viewer security checks in temporary directories. Runs with
+stdlib-only `python3` (the CI gate) and optionally with `trimesh`/`shapely`/
+`numpy`/`scipy` via `uv run`:
+
+```bash
+# Standard library only (CI gate)
+cd plugins/print-audit && python3 -m unittest discover -s tests -t .
+
+# With optional geometry stack via uv
+cd plugins/print-audit && uv run python3 -m unittest discover -s tests -t .
+```
+
 ### Repository tooling (`scripts/tests`)
 
-When touching `scripts/check-marketplace.py` or its fixtures, the
-hooks in `.githooks/`, `scripts/install-hooks.sh`,
-`scripts/evict-plugin-cache.sh`, `scripts/test-support/`, `.gitignore`,
-`.claude/settings.json`, `.claude/hooks/install-plugins.sh`, or the CI
-workflow. Also when adding a bats file or a Python test directory
-anywhere in the repository: the sandbox guard specs check that it loads the
-guard, and run the bats half only when `bats` is on `PATH`. The hook
-and installer specs work in a throwaway repository and the eviction specs
-run in a temp `CLAUDE_CONFIG_DIR`:
+When touching `scripts/check-marketplace.py` or its fixtures,
+`scripts/gemini_gate.py`, `.gemini/`, the hooks in `.githooks/`,
+`scripts/install-hooks.sh`, `scripts/evict-plugin-cache.sh`,
+`scripts/test-support/`, `.gitignore`, `.claude/settings.json`,
+`.claude/hooks/install-plugins.sh`, or `.github/workflows/`. Also when
+adding a bats file or a Python test directory anywhere in the repository:
+the sandbox guard specs check that it loads the guard, and run the bats
+half only when `bats` is on `PATH`. The hook and installer specs work in a
+throwaway repository and the eviction specs run in a temp
+`CLAUDE_CONFIG_DIR`:
 
 ```bash
 python3 -m unittest discover -s scripts/tests -t scripts
@@ -332,10 +348,23 @@ requests and pushes to `main`: plugin validate, the marketplace
 consistency check, unit tests, shellcheck, a gitleaks tree scan, and
 eval index completeness. Behavioural evals (`evals/run.sh`) stay manual.
 
-A repository ruleset makes the `Packaging gates` check required on `main`.
-A pull request cannot merge until the check has passed on its head commit,
-and nobody, administrators included, can push to `main` directly,
-force-push it or delete it. Wait for the check; there is no override.
+A repository ruleset makes `Packaging gates` and `Gemini review gate`
+required on `main`, and requires every review conversation to be resolved.
+A pull request cannot merge until both checks have passed on its head
+commit and all review threads are resolved; nobody, administrators
+included, can push to `main` directly, force-push it or delete it.
+(`Gemini review gate` runs from `main` through
+`.github/workflows/gemini-gate.yml` under a dedicated private GitHub App
+locked to the `main`-only `gemini-gate` environment: `.gemini/config.yaml`
+disables automatic `pull_request_opened` webhooks so first-time external
+contributors require human review first under GitHub's
+`first_time_contributors` policy. A maintainer comments `/gemini review`
+from their own account once per head commit; the gate stays red until
+Gemini has reviewed that commit, and never asks itself because Gemini does
+not answer bot accounts. Clean non-control-plane
+same-repo PRs pass automatically once all Gemini threads are resolved;
+control-plane or unignored binary diffs fail the gate check so a
+Repository Admin must confirm merge deliberately via ruleset bypass.)
 
 Run the same commands locally from the repository root before opening a
 pull request that touches a plugin manifest, the marketplace registry, the

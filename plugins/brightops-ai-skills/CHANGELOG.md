@@ -41,6 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A repo-part `enforcement` lead that names the hook configuration the
   repository carries. Whether a clone has it active stays a machine lead.
 
+## [1.5.3] - 2026-12-24
+
+### Fixed
+
+- `dream` and `improve-memory`: in a linked git worktree they looked for memory
+  under the worktree's name, a directory Claude Code does not use. They now use
+  the main checkout's, as Claude Code does, and also read `autoMemoryDirectory`
+  from the main checkout's `.claude/settings.local.json`. Session transcripts
+  are still read from the worktree's own directory, where Claude Code keeps
+  them.
+
 ## [1.5.2] - 2026-11-22
 
 ### Fixed

@@ -1,0 +1,23 @@
+{
+  "name": "print-audit",
+  "displayName": "Print Audit",
+  "version": "0.1.0",
+  "description": "Audit 3D print models (.3mf, .stl, .obj) for FDM printability, Bambu Studio slicer warnings, floating islands, overhangs, and anisotropic statics, with quantified % delta fix tables and a local 3D viewer.",
+  "author": {
+    "name": "BrightOps AI"
+  },
+  "homepage": "https://brightopsinc.ai/",
+  "repository": "https://github.com/brightops-ai/brightopsai-plugins-official",
+  "license": "MIT",
+  "keywords": [
+    "3d-printing",
+    "fdm",
+    "bambu-studio",
+    "stl",
+    "3mf",
+    "cad",
+    "dfm",
+    "statics",
+    "threejs"
+  ]
+}

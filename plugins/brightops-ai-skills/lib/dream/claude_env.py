@@ -10,8 +10,9 @@ Resolution follows the documented rules rather than assuming a layout:
 * the config directory honours ``CLAUDE_CONFIG_DIR``
 * the auto memory directory honours the ``autoMemoryDirectory`` setting, read
   from every settings scope in precedence order
-* project identity derives from the git repository root, so every worktree and
-  subdirectory of one repository resolves to the same project
+* the auto memory directory is named after the repository, so a linked worktree
+  shares the main checkout's; transcripts are named after the worktree
+* a linked worktree also takes ``settings.local.json`` from the main checkout
 * ``CLAUDE_CODE_PROJECT_DIR_NAME`` overrides the derived project directory name
 """
 
@@ -53,10 +54,14 @@ def settings_paths(
     project_root: Path, env: dict[str, str] | None = None
 ) -> list[tuple[str, Path]]:
     """Every settings file that may define a key, lowest precedence first."""
+    # In a linked worktree the main checkout's local file wins over the
+    # worktree's own. Elsewhere both are the same file.
+    main_checkout = memory_root(project_root)
     return [
         ("user", config_dir(env) / "settings.json"),
         ("project", project_root / ".claude" / "settings.json"),
         ("local", project_root / ".claude" / "settings.local.json"),
+        ("local", main_checkout / ".claude" / "settings.local.json"),
         ("policy", policy_settings_path()),
     ]
 
@@ -86,10 +91,10 @@ def read_setting(
 
 
 def project_root(start: Path | None = None) -> Path:
-    """The git repository root containing ``start``, or ``start`` itself.
+    """The root of the checkout containing ``start``, or ``start`` itself.
 
-    Worktrees and subdirectories of one repository resolve to the same root,
-    which is what makes them share a single auto memory directory.
+    Subdirectories resolve to the same root. A linked worktree is its own root;
+    see ``memory_root`` for what it shares with the main checkout.
     """
     start = Path.cwd() if start is None else Path(start)
     try:
@@ -105,6 +110,33 @@ def project_root(start: Path | None = None) -> Path:
     if result.returncode == 0 and result.stdout.strip():
         return Path(result.stdout.strip())
     return start
+
+
+def memory_root(root: Path) -> Path:
+    """The directory Claude Code names a checkout's auto memory after.
+
+    That is ``root`` itself, except in a linked worktree: there it is the main
+    checkout, or the shared git directory when that is not a ``.git`` inside a
+    checkout (a bare repository, a submodule). Observed on Claude Code 2.1.354.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return root
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 2:
+        return root
+    # Git may print either one relative to ``root``.
+    git_dir, common = (Path(root, line).resolve() for line in lines)
+    if git_dir == common:
+        return root
+    return common.parent if common.name == ".git" else common
 
 
 def slugify(path: Path | str) -> str:
@@ -158,14 +190,15 @@ def resolve(cwd: Path | None = None, env: dict[str, str] | None = None) -> Locat
     """Resolve every location the dream skills need for one project."""
     env = os.environ if env is None else env
     root = project_root(cwd)
-    project_dir = config_dir(env) / "projects" / project_dir_name(root, env)
+    projects = config_dir(env) / "projects"
+    project_dir = projects / project_dir_name(root, env)
 
     configured, scope = read_setting("autoMemoryDirectory", root, env)
     if isinstance(configured, str) and configured.strip():
         memory = _expand(configured.strip(), env)
         source = f"autoMemoryDirectory ({scope} settings)"
     else:
-        memory = project_dir / "memory"
+        memory = projects / project_dir_name(memory_root(root), env) / "memory"
         source = "default layout"
 
     return Locations(

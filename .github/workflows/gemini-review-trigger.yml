@@ -1,0 +1,33 @@
+# Unprivileged shim that notifies the default-branch `Gemini review gate`
+# workflow (`on: workflow_run`) when `gemini-code-assist[bot]` submits a review
+# or when a pull request's head commit / draft state changes.
+#
+# Security boundary: `pull_request_review` and `pull_request` execute the
+# workflow file from the PR branch, so this file carries ZERO permissions,
+# checks out NO code, reads NO secrets, and interpolates NO event text in `run:`.
+
+name: Gemini review trigger
+
+on:
+  pull_request_review:
+    types:
+      - submitted
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - ready_for_review
+      - reopened
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify Gemini gate
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event.review.user.id == 176961590 && github.event.review.user.type == 'Bot')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record trigger
+        run: echo "Notifying default-branch Gemini review gate."

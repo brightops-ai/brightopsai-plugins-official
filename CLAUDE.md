@@ -22,6 +22,7 @@ human checklist: [CONTRIBUTING.md](CONTRIBUTING.md).
   improve-memory, session-analysis, send-result, spawn-session,
   blast-radius-audit
 - t3-code — 2 skills: restart, 1password-secrets
+- print-audit — 1 skill: print-audit
 
 ## Adding a New Skill
 
@@ -43,12 +44,12 @@ each. Add the skill under a category subdirectory and list its path in the plugi
     v2.1.196+), so a scheduled routine would fire and do nothing, reporting no error. `dream` is
     the case in this repo: it is person-driven but omits the flag and carries a trigger-phrase
     description deliberately. Do not "correct" it to match the other skills.
-  - **Exception — `blast-radius-audit` is model-invocable and portable on purpose.** It
-    is meant to be run by any agent, including spawned and delegated ones, and to work
-    when its folder is copied into another agent's skills directory. Its frontmatter
-    therefore carries only Agent Skills standard fields (`name`, `description`,
+  - **Exception — `blast-radius-audit` and `print-audit` are model-invocable and portable on purpose.**
+    They are meant to be run by any agent, including spawned and delegated ones, and to work
+    when their skill folders are copied or symlinked into another agent's skills directory.
+    Their frontmatter therefore carries only Agent Skills standard fields (`name`, `description`,
     `compatibility`): no `disable-model-invocation`, `argument-hint` or other Claude
-    Code-only keys, and its body names no Claude-specific tool or `${CLAUDE_*}`
+    Code-only keys, and their bodies name no Claude-specific tool or `${CLAUDE_*}`
     variable.
 - SKILL.md body uses imperative form, not second person
 - Keep SKILL.md under ~2,000 words; move detailed content to references/
@@ -72,6 +73,9 @@ points `HOME` at a fresh temp directory, defaults `CLAUDE_CONFIG_DIR`,
 because one test leaked into the real plugin data directory during
 development, which is silent and only found by looking.
 
+Before calling a change done, run the `verify` skill
+([.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md)): the CI gates, then the installed plugins in use.
+
 Run the suites with the commands in [CONTRIBUTING.md](CONTRIBUTING.md). When a
 refusal names a variable the shell exports, prefix the command with
 `env -u <NAME>`. A new bats file loads the guard as the first line of
@@ -80,7 +84,7 @@ from `__init__.py`.
 `scripts/tests/test_sandbox_guard.py` fails when either is missing. What the
 guard does not catch is listed in CONTRIBUTING.md (Tests).
 
-Commands (dream unittest, the `blast-radius-audit` collector unittest, bats
+Commands (dream unittest, `blast-radius-audit` and `print-audit` plugin unittests, bats
 `--unit` and full, `scripts/tests`, evals as manual), packaging gates (`python3 scripts/check-marketplace.py`,
 `claude plugin validate . --strict`), `/reload-plugins`, and the PR checklist:
 [CONTRIBUTING.md](CONTRIBUTING.md). The packaging gate is
@@ -208,7 +212,7 @@ names the control that holds each rule when the tripwire is stepped around.
 
 | Rule | What holds it | What the tripwire refuses | Do this instead |
 |---|---|---|---|
-| No push to `main` | A repository ruleset on `main` with an empty bypass list: every change lands by pull request, and the `Packaging gates` check must pass first, for administrators too. Classic branch protection also asks for one approval, and administrators are exempt from that part (checked 2026-11-22) | `git push` and `git -C <dir> push` with `main` as its own word, first or after a remote; `git push` with `<src>:main`; `git push` with `refs/heads/main` as its own word, first or after a remote, or straight after a `:`; `git push` with `+refs/heads/main` as its own word; `git push` with `--all` or `--mirror` | `git push -u origin <branch>`, then `gh pr create` |
+| No push to `main` | A repository ruleset on `main` (with `pull_request` bypass reserved to the Repository Admin role for control-plane changes only): every change lands by pull request, all review threads must be resolved, and both `Packaging gates` and `Gemini review gate` (pinned to the dedicated private gate GitHub App, running from `main` via the `main`-locked `gemini-gate` environment) must pass first; nobody, administrators included, can push directly to `main`, force-push it or delete it. First-time contributors are held by GitHub's `first_time_contributors` workflow approval policy and Gemini reviews only when a maintainer comments `/gemini review` from their own account, once per head commit (`Gemini review gate` is red until then, and never asks itself because Gemini does not answer bot accounts); clean non-control-plane same-repo PRs turn mergeable automatically, while control-plane edits (`.github/**`, `.gemini/**`, gate scripts, hooks) fail the gate check so a Repository Admin must confirm merge deliberately (checked 2026-12-07) | `git push` and `git -C <dir> push` with `main` as its own word, first or after a remote; `git push` with `<src>:main`; `git push` with `refs/heads/main` as its own word, first or after a remote, or straight after a `:`; `git push` with `+refs/heads/main` as its own word; `git push` with `--all` or `--mirror` | `git push -u origin <branch>`, then `gh pr create` |
 | No force push | The same ruleset refuses a force push to `main` and its deletion, for administrators too. Nothing holds other branches | `git push` with `--force` or `-f` as its own word | `git push --force-with-lease origin <branch>`, on your own branch only |
 | No commit that skips the secret scan | The pre-commit hook scans what is staged. CI scans the files in the tree of every pull request and of `main`, not history: what a skipped hook let through is caught before merge only if it is still in the tree | `--no-verify` anywhere after `git commit` or `git -C <dir> commit`; `-n` as its own word after `git commit` | Fix what the hook flagged, then `git commit` |
 | No agent started with a permission-bypass flag | Nothing else | `claude` with `dangerously-skip-permissions` or `bypassPermissions` in its arguments; `codex` with `--yolo` or `--dangerously-bypass-approvals-and-sandbox`; `gemini` with `yolo` anywhere (`--yolo`, `--approval-mode=yolo`) or `-y` as its own word | Start it in its default permission mode |
