@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,6 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import gemini_gate as gate
 
@@ -46,8 +50,6 @@ def _make_ctx(**overrides: Any) -> gate.PullRequestContext:
         "author_type": "User",
         "author_association": "OWNER",
         "author_has_prior_merged_pr": True,
-        "review_requested_for_head": True,
-        "review_request_age_seconds": 60,
         "files": (
             gate.ChangedFile(
                 filename="plugins/t3-code/README.md",
@@ -126,6 +128,11 @@ class TestWorkflowSecurityContracts(unittest.TestCase):
                 f"unpinned GitHub Action reference in gemini-gate.yml: {ref}",
             )
 
+    def test_gate_workflow_token_is_read_only(self) -> None:
+        self.assertIn("\npermissions:\n  contents: read\n\n", self.gate_text)
+        self.assertNotRegex(self.gate_text, r":\s*write\b")
+        self.assertNotIn("secrets.GITHUB_TOKEN", self.gate_text)
+
     def test_gemini_config_disables_unfiltered_pull_request_opened_webhook(self) -> None:
         cfg = GEMINI_CONFIG.read_text(encoding="utf-8")
         self.assertRegex(cfg, r"code_review:\s*false")
@@ -185,11 +192,9 @@ class TestEvaluatePr(unittest.TestCase):
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.check_status, "completed")
         self.assertEqual(decision.conclusion, "success")
         self.assertEqual(decision.review_action, "approve")
         self.assertIsNotNone(decision.approval_body)
-        self.assertFalse(decision.request_gemini_review)
 
     def test_idempotent_when_already_approved_on_same_sha(self) -> None:
         existing_approval = gate.ReviewRecord(
@@ -210,7 +215,7 @@ class TestEvaluatePr(unittest.TestCase):
         self.assertEqual(decision.conclusion, "success")
         self.assertEqual(decision.review_action, "noop")
 
-    def test_first_time_contributor_never_triggers_gemini_and_blocks_merge(self) -> None:
+    def test_first_time_contributor_blocks_merge(self) -> None:
         ctx = _make_ctx(
             author_login="newcomer",
             author_permission="none",
@@ -218,19 +223,16 @@ class TestEvaluatePr(unittest.TestCase):
             author_has_prior_merged_pr=False,
             head_repo_full_name="newcomer/brightopsai-plugins-official",
             reviews=(),
-            review_requested_for_head=False,
         )
         decision = gate.evaluate_pr(
             ctx,
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.check_status, "completed")
         self.assertEqual(decision.conclusion, "failure")
-        self.assertFalse(decision.request_gemini_review)
         self.assertIn("First-time contributor", decision.title)
 
-    def test_returning_contributor_with_prior_merged_pr_triggers_gemini_once_then_waits_for_maintainer(self) -> None:
+    def test_returning_contributor_needs_gemini_and_then_a_maintainer(self) -> None:
         unreviewed_ctx = _make_ctx(
             author_login="returning-dev",
             author_permission="none",
@@ -238,34 +240,14 @@ class TestEvaluatePr(unittest.TestCase):
             author_has_prior_merged_pr=True,
             head_repo_full_name="returning-dev/brightopsai-plugins-official",
             reviews=(),
-            review_requested_for_head=False,
         )
         first_dec = gate.evaluate_pr(
             unreviewed_ctx,
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(first_dec.check_status, "in_progress")
-        self.assertIsNone(first_dec.conclusion)
-        self.assertTrue(first_dec.request_gemini_review)
-
-        pending_ctx = _make_ctx(
-            author_login="returning-dev",
-            author_permission="none",
-            author_association="CONTRIBUTOR",
-            author_has_prior_merged_pr=True,
-            head_repo_full_name="returning-dev/brightopsai-plugins-official",
-            reviews=(),
-            review_requested_for_head=True,
-            review_request_age_seconds=120,
-        )
-        second_dec = gate.evaluate_pr(
-            pending_ctx,
-            gate_app_bot_id=GATE_APP_BOT_ID,
-            gemini_ignore_patterns=self.ignore,
-        )
-        self.assertEqual(second_dec.check_status, "in_progress")
-        self.assertFalse(second_dec.request_gemini_review)
+        self.assertEqual(first_dec.conclusion, "failure")
+        self.assertIn("Waiting for Gemini", first_dec.title)
 
         reviewed_ctx = _make_ctx(
             author_login="returning-dev",
@@ -279,7 +261,6 @@ class TestEvaluatePr(unittest.TestCase):
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(final_dec.check_status, "completed")
         self.assertEqual(final_dec.conclusion, "failure")
         self.assertEqual(final_dec.review_action, "noop")
         self.assertIn("maintainer merge required", final_dec.title)
@@ -304,20 +285,15 @@ class TestEvaluatePr(unittest.TestCase):
             submitted_at="2026-12-06T20:00:00Z",
         )
         decision = gate.evaluate_pr(
-            _make_ctx(
-                reviews=(spoof_review, stale_approval),
-                review_requested_for_head=True,
-                review_request_age_seconds=1200,
-            ),
+            _make_ctx(reviews=(spoof_review, stale_approval)),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.check_status, "completed")
         self.assertEqual(decision.conclusion, "failure")
         self.assertEqual(decision.review_action, "dismiss")
         self.assertEqual(decision.dismiss_review_ids, (3002,))
 
-    def test_unreviewed_new_commit_requests_gemini_review_and_stays_in_progress(self) -> None:
+    def test_review_of_an_older_commit_does_not_count(self) -> None:
         old_review = gate.ReviewRecord(
             review_id=1001,
             user_id=gate.GEMINI_BOT_ID,
@@ -328,12 +304,12 @@ class TestEvaluatePr(unittest.TestCase):
             submitted_at="2026-12-06T20:00:00Z",
         )
         decision = gate.evaluate_pr(
-            _make_ctx(reviews=(old_review,), review_requested_for_head=False),
+            _make_ctx(reviews=(old_review,)),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.check_status, "in_progress")
-        self.assertTrue(decision.request_gemini_review)
+        self.assertEqual(decision.conclusion, "failure")
+        self.assertIn("Waiting for Gemini", decision.title)
 
     def test_rejects_error_or_quota_banner_in_gemini_body(self) -> None:
         bad_review = gate.ReviewRecord(
@@ -400,18 +376,18 @@ class TestEvaluatePr(unittest.TestCase):
         self.assertEqual(decision.conclusion, "failure")
         self.assertEqual(decision.review_action, "noop")
 
-    def test_mixed_control_plane_and_reviewable_triggers_gemini_review_first(self) -> None:
+    def test_mixed_control_plane_and_reviewable_waits_for_gemini_first(self) -> None:
         files = (
             gate.ChangedFile(".gemini/styleguide.md", "modified", 5, True),
             gate.ChangedFile("plugins/t3-code/README.md", "modified", 3, True),
         )
         decision = gate.evaluate_pr(
-            _make_ctx(files=files, reviews=(), review_requested_for_head=False),
+            _make_ctx(files=files, reviews=()),
             gate_app_bot_id=GATE_APP_BOT_ID,
             gemini_ignore_patterns=self.ignore,
         )
-        self.assertEqual(decision.check_status, "in_progress")
-        self.assertTrue(decision.request_gemini_review)
+        self.assertEqual(decision.conclusion, "failure")
+        self.assertIn("Waiting for Gemini", decision.title)
 
     def test_only_ignored_non_control_plane_files_returns_neutral_and_withholds_approve(self) -> None:
         lockfile = gate.ChangedFile(
@@ -446,7 +422,6 @@ class TestEvaluatePr(unittest.TestCase):
     def test_draft_and_truncated_diffs_do_not_approve(self) -> None:
         draft_dec = gate.evaluate_pr(_make_ctx(draft=True), gate_app_bot_id=GATE_APP_BOT_ID)
         self.assertEqual(draft_dec.conclusion, "failure")
-        self.assertFalse(draft_dec.request_gemini_review)
 
         trunc_dec = gate.evaluate_pr(_make_ctx(files_truncated=True), gate_app_bot_id=GATE_APP_BOT_ID)
         self.assertEqual(trunc_dec.conclusion, "failure")
@@ -506,12 +481,6 @@ class TestEventResolutionAndJwt(unittest.TestCase):
             [10],
         )
 
-    def test_parse_iso_timestamp_normalizes_naive_datetimes_to_utc(self) -> None:
-        parsed = gate._parse_iso_timestamp("2026-12-07T18:00:00")
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertEqual(parsed.tzinfo, gate.dt.timezone.utc)
-
     def test_has_prior_merged_pr_handles_null_graphql_data(self) -> None:
         class NullGraphQLClient:
             def graphql(self, _query: str, _variables: dict[str, object]) -> None:
@@ -557,6 +526,123 @@ class TestEventResolutionAndJwt(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(verify.returncode, 0, verify.stderr.decode("utf-8", errors="replace"))
+
+
+REPO = "example-org/example-repo"
+
+
+class FakeGitHub:
+    """In-memory GitHub for whole runs of `main()`; any call it does not know fails the test."""
+
+    def __init__(self) -> None:
+        self.head = HEAD_SHA
+        self.reviews: list[dict[str, Any]] = []
+        self.check_runs: list[dict[str, Any]] = []
+
+    def add_review(self, user_id: int, user_type: str, state: str = "COMMENTED", sha: str = HEAD_SHA) -> None:
+        self.reviews.append(
+            {
+                "id": len(self.reviews) + 1,
+                "user": {"id": user_id, "type": user_type, "login": "gemini-code-assist"},
+                "state": state,
+                "commit_id": sha,
+                "body": CLEAN_GEMINI_BODY,
+            }
+        )
+
+    def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        call = (method, path.split("?")[0].removeprefix(f"/repos/{REPO}"))
+        if call == ("GET", "/collaborators/maintainer/permission"):
+            return {"permission": "admin"}
+        if call == ("GET", "/pulls/42"):
+            repo = {"full_name": REPO}
+            return {
+                "state": "open",
+                "draft": False,
+                "head": {"sha": self.head, "repo": repo},
+                "base": {"sha": BASE_SHA, "repo": repo},
+                "user": {"login": "maintainer", "type": "User"},
+                "author_association": "OWNER",
+            }
+        if call == ("GET", f"/compare/{BASE_SHA}...{self.head}"):
+            return {"files": [{"filename": "src/example.py", "status": "modified", "changes": 4, "patch": "@@"}]}
+        if call == ("GET", "/pulls/42/reviews"):
+            return list(self.reviews)
+        if call == ("POST", "/pulls/42/reviews"):
+            self.add_review(GATE_APP_BOT_ID, "Bot", "APPROVED", body["commit_id"])
+            return {}
+        if method == "PUT" and call[1].endswith("/dismissals"):
+            self.reviews[int(call[1].split("/")[-2]) - 1]["state"] = "DISMISSED"
+            return {}
+        if call == ("GET", f"/commits/{self.head}/check-runs"):
+            return {"check_runs": [c for c in self.check_runs if c["head_sha"] == self.head]}
+        if call == ("POST", "/check-runs"):
+            self.check_runs.append({"id": len(self.check_runs) + 1, "app": {"id": 7}, **body})
+            return {}
+        if method == "PATCH" and call[1].startswith("/check-runs/"):
+            self.check_runs[int(call[1].rsplit("/", 1)[1]) - 1].update(body)
+            return {}
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        return {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": {}}}}}
+
+    def run_gate(self) -> dict[str, Any]:
+        """Run the gate once and return the check run of the current head commit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / "event.json"
+            event.write_text(json.dumps({"inputs": {"pr_number": "42"}}), encoding="utf-8")
+            env = {
+                "GITHUB_REPOSITORY": REPO,
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_EVENT_PATH": str(event),
+                "GEMINI_GATE_APP_ID": "7",
+                "GEMINI_GATE_PRIVATE_KEY": "unused",
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(gate, "mint_installation_client", lambda *_: (self, 7, GATE_APP_BOT_ID)),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                assert gate.main() == 0
+        (check,) = [c for c in self.check_runs if c["head_sha"] == self.head]
+        return check
+
+
+class TestWholeRuns(unittest.TestCase):
+    """Every run of `main()` ends with a verdict, and Gemini's review changes it."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGitHub()
+
+    def assert_waiting(self, check: dict[str, Any]) -> None:
+        self.assertEqual((check["status"], check["conclusion"]), ("completed", "failure"))
+        self.assertIn("Waiting for Gemini", check["output"]["title"])
+        self.assertIn("comment `/gemini review`", check["output"]["summary"])
+
+    def test_fails_at_once_without_a_review_and_passes_when_it_arrives(self) -> None:
+        self.assert_waiting(self.gh.run_gate())
+        self.assertEqual(self.gh.reviews, [])
+
+        self.gh.add_review(gate.GEMINI_BOT_ID, "Bot")
+        self.assertEqual(self.gh.run_gate()["conclusion"], "success")
+        self.assertEqual((self.gh.reviews[-1]["state"], self.gh.reviews[-1]["commit_id"]), ("APPROVED", HEAD_SHA))
+        self.assertEqual(len(self.gh.check_runs), 1)
+
+    def test_new_commit_fails_again_and_loses_the_old_approval(self) -> None:
+        self.gh.add_review(gate.GEMINI_BOT_ID, "Bot")
+        self.gh.run_gate()
+
+        self.gh.head = OLD_SHA
+        self.assert_waiting(self.gh.run_gate())
+        self.assertEqual([r["state"] for r in self.gh.reviews], ["COMMENTED", "DISMISSED"])
+
+    def test_only_the_gemini_bot_account_counts_as_the_reviewer(self) -> None:
+        for user_id, user_type in ((SPOOF_HUMAN_USER_ID, "User"), (gate.GEMINI_BOT_ID, "User"), (12345, "Bot")):
+            with self.subTest(user_id=user_id, user_type=user_type):
+                self.gh = FakeGitHub()
+                self.gh.add_review(user_id, user_type)
+                self.assert_waiting(self.gh.run_gate())
 
 
 if __name__ == "__main__":

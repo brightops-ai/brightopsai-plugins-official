@@ -13,6 +13,11 @@ rather than numbered.
 
 ### Changed
 
+- `Gemini review gate` (`scripts/gemini_gate.py`,
+  `.github/workflows/gemini-gate.yml`): no longer posts `/gemini review`,
+  which Gemini ignores from bot accounts, and no longer leaves the check
+  pending. It fails until Gemini has reviewed the head commit, then updates
+  by itself. A maintainer comments `/gemini review` once per head commit.
 - `Gemini review gate` (`scripts/gemini_gate.py`, `.gemini/config.yaml`,
   `.github/workflows/gemini-gate.yml`): disables unfiltered
   `pull_request_opened` Gemini webhooks and gates automated `/gemini review`
