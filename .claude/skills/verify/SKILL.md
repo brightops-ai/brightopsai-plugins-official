@@ -27,8 +27,9 @@ macOS sandbox around every process except the browser. Keep to it in anything ru
 
 - Never touch the real Claude configuration. Every `claude` command gets a throwaway
   `CLAUDE_CONFIG_DIR` and `HOME`. `use` compares fingerprints of the real plugins, marketplaces and
-  settings before and after, and prints no contents. Another session can change them too: if that check
-  fails, find out who did before going on.
+  settings before and after, ignoring only a marketplace's `lastUpdated`, which any session rewrites, and names
+  the entry that changed without its contents. Another session can change them too: if that check fails,
+  find out who did before going on. The names are private: keep them out of the pull request.
 - Never read real transcripts or memory. `dream`, `improve-memory` and `session-analysis` read them by
   default, so give them invented ones.
 - Never use a plugin on a real service or app: no `op`, no Facebook Marketplace, no notifications, no

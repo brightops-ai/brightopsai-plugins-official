@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -278,13 +279,38 @@ def clean(state: Path) -> None:
 # ---- isolation ---------------------------------------------------------------
 
 
-def real_configuration() -> dict[str, object]:
-    """Fingerprints of the owner's installed plugins, marketplaces and settings. Never printed."""
-    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
-    files = ["settings.json", "plugins/installed_plugins.json", "plugins/known_marketplaces.json"]
-    prints = {f: hash((base / f).read_bytes()) for f in files if (base / f).is_file()}
-    prints["cache"] = sorted(str(p) for p in (base / "plugins" / "cache").glob("*/*/*"))
+def real_configuration(base: Path | None = None) -> dict[str, str]:
+    """A fingerprint per installed plugin, marketplace, cached version and settings file of the owner."""
+    base = base or Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    prints = {f"cached version {p.relative_to(base)}": "" for p in (base / "plugins" / "cache").glob("*/*/*")}
+    if (base / "settings.json").is_file():
+        prints["settings.json"] = digest((base / "settings.json").read_bytes())
+    for name in ("installed_plugins.json", "known_marketplaces.json"):
+        file = base / "plugins" / name
+        if not file.is_file():
+            continue
+        try:
+            data = json.loads(file.read_text())
+            if name == "installed_plugins.json":
+                entries = data.pop("plugins")
+            else:
+                entries, data = data, {}
+                for entry in entries.values():
+                    entry.pop("lastUpdated", None)  # any session rewrites it when it refreshes in the background
+            rows = {f"{name}: {key}": value for key, value in entries.items()} | {name: data}
+        except (ValueError, KeyError, AttributeError):  # a shape this does not know: compare it whole
+            rows = {name: file.read_text()}
+        prints |= {key: digest(json.dumps(value, sort_keys=True).encode()) for key, value in rows.items()}
     return prints
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What changed, by name only."""
+    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
 
 
 def isolation(run: Run) -> str:
@@ -648,9 +674,9 @@ def use(run: Run, keep: bool) -> None:
             note(f"browser: playwright-cli -s={run.session} ...   stop with: verify.py stop")
     else:
         report("pages", False, "not run: a page it needs did not come up", 0)
-    same_config = real_configuration() == before
-    detail = "unchanged" if same_config else "CHANGED during the run: by another session, or by this one?"
-    report("your own Claude configuration", same_config, detail, 0)
+    changed = changes(before, real_configuration())
+    detail = f"CHANGED during the run, by another session or by this one: {'; '.join(changed)}"
+    report("your own Claude configuration", not changed, detail if changed else "unchanged", 0)
 
 
 def main() -> int:
