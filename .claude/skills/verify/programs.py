@@ -64,7 +64,7 @@ def snapshot(kit: Kit) -> str:
     source = folder / "my plan.md"
     source.write_text("first\n")
     made = dict(x.split(": ", 1) for x in kit.run.call(script, "create", source, folder).splitlines())
-    copy = Path(made["snapshot"])
+    copy = kit.run.inside(made["snapshot"])
     same((copy.read_text(), made["bytes"], copy.stat().st_mode & 0o777), ("first\n", "6", 0o400), "snapshot")
     expect(kit.run.call(script, "check", copy, made["sha256"], source).startswith("UNCHANGED"), "check")
     source.write_text("second\n")
@@ -124,7 +124,7 @@ def dream(kit: Kit) -> str:
         record("user", "[Request interrupted by user]", isSidechain=True),
         "not json",
     ]
-    transcripts = Path(places["transcripts_dir"])
+    transcripts = kit.run.inside(places["transcripts_dir"])
     transcripts.mkdir(parents=True, exist_ok=True)
     for old in transcripts.glob("*.jsonl"):
         old.unlink()  # the two sessions above
@@ -136,7 +136,7 @@ def dream(kit: Kit) -> str:
     same(failure["occurrences"], 2, "the same failure twice is one episode, seen")
     expect(FAKE_TOKEN not in json.dumps(digest), "a token from the transcript reached the digest")
 
-    memory = Path(places["memory_dir"])
+    memory = kit.run.inside(places["memory_dir"])
     memory.mkdir(parents=True, exist_ok=True)
     note = "---\nname: {0}\ndescription: about {0}\ntype: {1}\n---\nbody\n"
     entry = "- [Good](good.md) — kept\n"
@@ -168,7 +168,8 @@ def dream(kit: Kit) -> str:
     overview.write_text(f"## Awaiting sign-off\n\n{ticked}")
     same([i["title"] for i in call("approved", overview)["approved"]], ["Do it"], "approved")
     sent = call("deliver", "--summary-file", overview, "--destination", "file")
-    expect(Path(sent["detail"]).read_text() == overview.read_text() and data in Path(sent["detail"]).parents, "deliver")
+    copy = kit.run.inside(sent["detail"])
+    expect(copy.read_text() == overview.read_text() and data in copy.parents, "deliver")
     expect(not call("deliver", "--summary-file", overview, "--destination", "command", code=2)["ok"], "deliver")
     return "Claude Code's own memory folder found; sessions digested, memory repaired and restored"
 
@@ -359,20 +360,20 @@ def print_audit(kit: Kit) -> str:
     kit.run.call(*here, "--out-dir", folder / "bad", "--export-html", folder / "bad.html")
     kit.run.call(*here, "--compare", folder / "fixed.stl", "--out-dir", folder / "compare")
 
-    def audit(python: list, name: str, *more, code: int = 0, box: str = "offline") -> dict:
+    def audit(python: list, name: str, *more, code: int = 0) -> dict:
         command = [*python, script, folder / name, "--strict-support-free", *more]
         out = folder / f"{name}.{python[0]}.json"
-        kit.run.call(*command, "--out-dir", out.with_suffix(""), box=box, code=code)
-        return json.loads((out.with_suffix("") / "audit.json").read_text())
+        kit.run.call(*command, "--out-dir", out.with_suffix(""), code=code)
+        return json.loads(kit.run.inside(out.with_suffix("") / "audit.json").read_text())
 
     # Without the geometry packages, as CI tests it, and with them, as SKILL.md runs it.
-    for python, box in ((["python3"], "offline"), (["uv", "run", "--no-project"], "fetch")):
+    for python in (["python3"], ["uv", "run", "--no-project"]):
         for name in ("good.stl", "good.obj"):
-            base = audit(python, name, box=box)["baseline"]
+            base = audit(python, name)["baseline"]
             shape = base["parts"][0]["topology"]
             same((shape["volume_mm3"], shape["is_watertight"]), (12000.0, True), f"{python[0]} {name} volume")
             same((base["findings"], base["strict_gate"]["passed"]), ([], True), f"{python[0]} {name}")
-        base = audit(python, "bad.stl", box=box, code=2)["baseline"]
+        base = audit(python, "bad.stl", code=2)["baseline"]
         found = {}
         for f in base["findings"]:
             found.setdefault(f["category"], f)

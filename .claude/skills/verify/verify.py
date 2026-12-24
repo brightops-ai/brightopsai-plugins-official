@@ -61,6 +61,9 @@ type mapfile >/dev/null 2>&1 || mapfile() {
 curl() { :; }; tar() { :; }; sudo() { :; }; sha256sum() { cat; }
 """
 
+NEEDED = ["sandbox-exec", "claude", "git", "gitleaks", "node", "npm", "uv"]
+OFFLINE = {"npm_config_offline": "true", "UV_OFFLINE": "1"}
+
 # Failures that were there before your change. Remove an entry when the bug is fixed.
 KNOWN = {
     "dream-worktree": "in a linked git worktree `dream resolve` names a memory directory that "
@@ -76,15 +79,19 @@ KNOWN = {
     "(DetailPanel.tsx)",
 }
 
-# Kernel-enforced: no reading of the real Claude configuration or credentials, no writing outside
-# temp folders, no real app, 1Password or T3 Code command. {network} is empty while fetching.
+# Kernel-enforced. Home folders, other volumes and temp files cannot be read, except this run's own
+# folder, the download cache, `tmp*` in the temp folder (macOS mktemp ignores TMPDIR) and the tools
+# themselves. All but the tools can be written. No real app,
+# 1Password or T3 Code command starts. {network} is empty only for package downloads, which run no code
+# of this repository.
 SANDBOX = """(version 1)(allow default)
 {network}
 (deny file-write*)
-(allow file-write* (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/dev"){caches})
-(deny file-read* (subpath "{home}/.claude") (literal "{home}/.claude.json") (subpath "{home}/.ssh")
-  (subpath "{home}/.aws") (subpath "{home}/.config") (subpath "{home}/.t3/userdata")
-  (subpath "{home}/Library/Keychains"))
+(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "{temp}")
+  (subpath "/Library/Keychains"))
+(allow file-read-data{tools})
+(allow file-read-data file-write* (subpath "{run}") (subpath "{cache}") (subpath "/dev")
+  (regex #"^{temp}/tmp"))
 (deny process-exec* (subpath "/Applications") (literal "/usr/bin/open") (literal "/usr/bin/osascript")
   (literal "/usr/bin/security"){commands})
 """
@@ -141,11 +148,6 @@ class Run:
 
     def __init__(self, kind: str) -> None:
         self.state = OUT / f"{kind}.state.json"
-        if self.state.is_file():
-            owner = json.loads(self.state.read_text())["owner"]
-            running = subprocess.run(["ps", "-p", str(owner), "-o", "command="], capture_output=True)
-            if b"verify.py" in running.stdout:
-                sys.exit(f"`{kind}` is already running here as process {owner}: wait for it")
         clean(self.state)
         self.tmp = Path(tempfile.mkdtemp(prefix="plugins-verify-")).resolve()
         self.session = ""
@@ -158,14 +160,21 @@ class Run:
             folder.mkdir()
         real = [os.path.realpath(p) for c in ("op", "t3", "docker") if (p := shutil.which(c))]
         commands = "".join(f' (literal "{p}")' for p in real)
-        for name, network, caches in (
-            ("offline", NO_NETWORK, ""),
-            ("fetch", "", f' (subpath "{HOME}/.npm") (subpath "{HOME}/.cache/uv")'),
-        ):
-            profile = SANDBOX.format(network=network, caches=caches, home=HOME, commands=commands)
-            (self.tmp / f"{name}.sb").write_text(profile)
         entries = os.environ["PATH"].split(":")
         path = [p for p in entries if p.startswith("/") and not p.startswith(f"{HOME}/.claude/")]
+        # A tool installed below the home folder: its PATH folder, and three levels down to where it lives.
+        found = [Path(os.path.realpath(p)) for c in NEEDED if (p := shutil.which(c))]
+        own = {Path(p) for p in path if Path(p).is_relative_to(HOME) and Path(p) != HOME}
+        own |= {Path(*p.parts[: len(HOME.parts) + 3]) for p in found if p.is_relative_to(HOME)}
+        temp = Path(tempfile.gettempdir()).resolve()
+        self.cache = temp / "verify-marketplace-downloads"
+        self.cache.mkdir(exist_ok=True)
+        for name, network in (("offline", NO_NETWORK), ("fetch", "")):
+            allowed = "".join(f' (subpath "{p}")' for p in sorted(own)) or ' (literal "/")'
+            profile = SANDBOX.format(
+                network=network, temp=temp, tools=allowed, run=self.tmp, cache=self.cache, commands=commands
+            )
+            (self.tmp / f"{name}.sb").write_text(profile)
         # Built up from nothing, so no key in the caller's environment can reach a check.
         self.env = {
             "HOME": str(self.home),
@@ -174,13 +183,16 @@ class Run:
             "LANG": "en_US.UTF-8",
             "CLAUDE_CONFIG_DIR": str(self.config),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_TMPDIR": str(self.tmp / "t"),
             "DISABLE_AUTOUPDATER": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "PRINT_AUDIT_SLICER_PATH": "none",
             "BROWSER": "none",
-            "npm_config_cache": f"{HOME}/.npm",
+            "npm_config_cache": str(self.cache / "npm"),
             "npm_config_update_notifier": "false",
-            "UV_CACHE_DIR": f"{HOME}/.cache/uv",
+            "UV_CACHE_DIR": str(self.cache / "uv"),
+            "UV_PYTHON_INSTALL_DIR": str(self.cache / "python"),
+            "UV_PYTHON_PREFERENCE": "only-managed",
             "GIT_CONFIG_NOSYSTEM": "1",
         }
         copy_tree(self.tree)
@@ -203,7 +215,7 @@ class Run:
         process = subprocess.Popen(
             ["sandbox-exec", "-f", str(self.tmp / f"{box}.sb"), *map(str, command)],
             cwd=cwd or self.programs,
-            env=self.env | (env or {}),
+            env=self.env | ({} if box == "fetch" else OFFLINE) | (env or {}),
             stdin=subprocess.DEVNULL,
             stdout=out or subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -227,6 +239,13 @@ class Run:
         words = " ".join(Path(str(c)).name for c in command[:4])
         expect(got == code, f"`{words}` exited {got}, not {code}: {output.strip()[-600:]}")
         return output
+
+    def inside(self, path: str | Path) -> Path:
+        """This script is not sandboxed itself. It follows a path that a program printed or could have
+        replaced only if that, links resolved, is in this run's own folder."""
+        real = Path(path).resolve()
+        expect(real.is_relative_to(self.tmp), "a program named a path outside the throwaway folder")
+        return real
 
     def git(self, where: Path, *arguments: str) -> str:
         who = ["-c", "user.name=verify", "-c", "user.email=verify@example.com"]
@@ -314,16 +333,23 @@ def changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 
 def isolation(run: Run) -> str:
-    """The sandbox must refuse what the checks must never do."""
-    for what, command in (
+    """The sandbox must refuse what the checks must never do, also while it downloads packages."""
+    other = tempfile.NamedTemporaryFile(prefix="verify-marketplace-probe-")  # noqa: SIM115 - gone with this function
+    tries = [
         ("read the real Claude settings", f"cat '{HOME}/.claude/settings.json'"),
-        ("list the real Claude folder", f"ls '{HOME}/.claude/'"),
+        ("list the home folder", f"ls '{HOME}/'"),
+        ("read this checkout", f"cat '{ROOT}/README.md'"),
+        ("list other temp files", f"ls '{run.tmp.parent}/'"),
+        ("read another program's temp file", f"cat '{other.name}'"),
         ("write to the home folder", f"touch '{HOME}/plugins-verify-probe'"),
+        ("write to the temp folder", f"touch '{run.tmp.parent}/plugins-verify-probe'"),
         ("open an app", "/usr/bin/open -h"),
-        ("reach the network", "exec 3<>/dev/tcp/1.1.1.1/443"),
-    ):
-        expect("not permitted" in run.outcome("bash", "-c", command)[1], f"it could {what}")
-    return "no real Claude files, home folder, apps or network"
+    ]
+    network = [("reach the network", "exec 3<>/dev/tcp/1.1.1.1/443")]
+    for box, asked in (("offline", tries + network), ("fetch", tries)):
+        for what, command in asked:
+            expect("not permitted" in run.outcome("bash", "-c", command, box=box)[1], f"{box}: it could {what}")
+    return "no home folder, other temp files, apps or network"
 
 
 # ---- gates -------------------------------------------------------------------
@@ -515,7 +541,7 @@ def install(run: Run) -> dict[str, Path]:
     for row in rows:
         plugin = run.tree / "plugins" / row["id"].split("@")[0] / ".claude-plugin/plugin.json"
         same(row["version"], json.loads(plugin.read_text())["version"], f"version of {row['id']}")
-        expect(row["installPath"].startswith(str(run.config)), f"{row['id']} is not in the throwaway cache")
+        expect(run.inside(row["installPath"]).is_relative_to(run.config), f"{row['id']} is not in the throwaway cache")
     return {r["id"].split("@")[0]: Path(r["installPath"]) for r in rows}
 
 
@@ -577,6 +603,27 @@ def serve(run: Run, name: str, command: list, cwd: Path, port: int, env: dict | 
     raise AssertionError(f"{name} did not answer, see {log.name}")
 
 
+def download(run: Run, cache: dict[str, Path]) -> str:
+    """Packages, before any plugin code runs: that code never has network. No install script runs either."""
+    folder = run.tmp / "download"
+    folder.mkdir()
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy(run.tree / "plugins/marketplace-scout/skills/marketplace-scout/assets/dashboard" / name, folder)
+    # uv keeps one environment per script path, so each run makes a new one: drop those of earlier runs.
+    for old in (run.cache / "uv/environments-v2").glob("audit-print-*"):
+        if time.time() - old.stat().st_mtime > 3600:
+            shutil.rmtree(old, ignore_errors=True)
+    script = run.inside(cache["print-audit"]) / "skills/print-audit/scripts/audit_print.py"
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [
+            pool.submit(run.call, "npm", "ci", "--ignore-scripts", cwd=folder, box="fetch"),
+            pool.submit(run.call, "uv", "sync", "-q", "--no-build", "--compile-bytecode", "--script", script, cwd=folder, box="fetch"),
+        ]
+        for job in jobs:
+            job.result()
+    return "the dashboard's and print-audit's packages, without running them"
+
+
 def dashboard(run: Run, cache: dict[str, Path]) -> tuple[str, str]:
     """The steps of the marketplace-scout skill, on invented listings, up to `npm run dev`."""
     import programs
@@ -586,8 +633,9 @@ def dashboard(run: Run, cache: dict[str, Path]) -> tuple[str, str]:
     empty = run.tmp / "scout-cwd"
     empty.mkdir()
     script = plugin / "skills/marketplace-scout/scripts/ensure-dashboard.sh"
-    text = run.call(script, cwd=empty, env=env, box="fetch")
+    text = run.call(script, cwd=empty, env=env)
     folder = data / "dashboard"
+    run.inside(folder / "public"), run.inside(folder / "src/App.tsx")
     expect(f"dashboard ready at {folder}" in text, f"no path in: {text[-300:]}")
     header = (plugin / "skills/marketplace-scout/examples/sample-output.csv").read_text().split("\n")[0]
     programs.listings(folder / "public/data", header.split(","))
@@ -627,7 +675,7 @@ def pages(run: Run, urls: dict[str, str], bundle: Path) -> str:
         note(f"NEW {problem}")
     expect(not result["problems"], f"{len(result['problems'])} problems above")
     same(len(result["done"]), result["steps"], "finished steps")
-    plan = json.loads((bundle / "selected_fixes.json").read_text())
+    plan = json.loads(run.inside(bundle / "selected_fixes.json").read_text())
     same(plan["selected_ids"], result["saved"], "fixes in the saved plan file")
     expect("bad.stl" in plan["action_prompt"], "the saved plan does not name the model")
     return f"{result['steps']} steps, {result['shots']} screenshots, {result['fonts']} font requests refused"
@@ -653,6 +701,7 @@ def use(run: Run, keep: bool) -> None:
         report("install", False, str(error), time.monotonic() - began)
         return
     report("install", True, f"{len(cache)} plugins, as the README says", time.monotonic() - began)
+    check("download", download, run, cache)
     kit = programs.Kit(run, cache, stub, ask)
     run.call("cp", "-Rc", run.config / "plugins", kit.dir("evict"))
     with ThreadPoolExecutor(6) as pool:
@@ -662,7 +711,7 @@ def use(run: Run, keep: bool) -> None:
     reports = kit.dir("print-audit")
     jobs["print-audit"].result()
     if scout.result() and (reports / "compare/audit.json").is_file():
-        Stub.pages["/standalone.html"] = (reports / "bad.html").read_bytes()
+        Stub.pages["/standalone.html"] = run.inside(reports / "bad.html").read_bytes()
         script = cache["print-audit"] / "skills/print-audit/scripts/serve_report.py"
         urls = {"stub": f"http://127.0.0.1:{stub}", "dashboard": scout.result()[1]}
         for name in ("bad", "compare"):
@@ -692,12 +741,19 @@ def main() -> int:
         for state in OUT.glob("*.state.json"):
             clean(state)
         return 0
-    wanted = ["sandbox-exec", "claude", "git", "gitleaks", "node", "npm", "uv"]
-    wanted += ["playwright-cli"] if options.command == "use" else []
+    wanted = NEEDED + (["playwright-cli"] if options.command == "use" else [])
     if missing := [c for c in wanted if not shutil.which(c)]:
         print(f"not on PATH: {', '.join(missing)} (sandbox-exec exists only on macOS)")
         return 2
     state = OUT / f"{options.command}.state.json"
+
+    # Before anything below can clean up: that would delete the other run.
+    if state.is_file():
+        owner = json.loads(state.read_text())["owner"]
+        running = subprocess.run(["ps", "-p", str(owner), "-o", "command="], capture_output=True)
+        if b"verify.py" in running.stdout:
+            print(f"`{options.command}` is already running here as process {owner}: wait for it")
+            return 2
 
     def interrupted(*_: object) -> None:
         # Kill first: the threads below only end once the processes they wait for do.

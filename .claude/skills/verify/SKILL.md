@@ -10,12 +10,13 @@ the repository root on macOS. They cost no model tokens.
 
 ```bash
 python3 .claude/skills/verify/verify.py gates   # what CI runs, about 75 s
-python3 .claude/skills/verify/verify.py use     # the installed plugins in use, about 40 s
+python3 .claude/skills/verify/verify.py use     # the installed plugins in use, about 60 s
 ```
 
 Each prints one line per check and ends with `PASS: nothing new is wrong` (exit 0) or `FAIL:` and the
 names (exit 1). Logs and screenshots go to `.playwright-cli/verify/`, which git ignores. The first run
-on a machine also downloads packages and takes a few minutes. Give both a 10-minute limit.
+on a machine also downloads packages, to `verify-marketplace-downloads` in the temp folder, and takes a
+few minutes. Give both a 10-minute limit.
 
 Needed on `PATH`: `claude`, `git`, `gitleaks`, `node`, `npm`, `uv`, `playwright-cli`. A missing one is
 named, exit 2.
@@ -34,8 +35,10 @@ macOS sandbox around every process except the browser. Keep to it in anything ru
   default, so give them invented ones.
 - Never use a plugin on a real service or app: no `op`, no Facebook Marketplace, no notifications, no
   restart of T3 Code, no slicer app, no scheduled task, no session launched by `spawn-session`.
-- Checks get no key from the caller's environment and reach only this machine. Only package downloads
-  (`npm`, `uv`) have network.
+- Checks get no key from the caller's environment, cannot read the home folder and reach only this
+  machine. Only the download of packages has network, and it runs no code of this repository.
+- The script itself is not sandboxed. It follows a path that a program printed only through
+  `run.inside()`, which refuses anything outside the throwaway folder. Keep to that in new checks.
 - Do not run `docker`. Give `tmux` its own socket (`tmux -L <name>`), never the default server.
 - Stop only processes this run started. The script records them and does so itself, also after a
   failure or Ctrl-C.
@@ -53,7 +56,7 @@ macOS sandbox around every process except the browser. Keep to it in anything ru
 | The prompt of `improve-prompt` | `gates`, `use`, and offer an eval (below) |
 | `ci.yml` or this skill | both, and see "Keep it honest" |
 
-When in doubt, run both. They may run at the same time: about 80 s in all, up to 2 minutes on a busy machine.
+When in doubt, run both. They may run at the same time: about 2 minutes in all.
 
 ## 1. `gates`
 
@@ -69,7 +72,8 @@ next to CI's. When a step passes here and fails in CI, compare those first.
 
 | Line | What it proves |
 |---|---|
-| isolation | the sandbox really refuses the real configuration, the home folder, apps and the network |
+| isolation | the sandbox really refuses the home folder, other temp files, apps and the network |
+| download | the locked packages of the dashboard and print-audit arrive; the rest runs without network |
 | install | the README's own commands install every plugin, with the version in its `plugin.json` |
 | skills | Claude Code offers exactly the skills in the repo and delivers each one whole; files they name exist |
 | secret scan, document snapshot | adversarial-review blocks a planted key and notices an edited document |
