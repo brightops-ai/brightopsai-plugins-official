@@ -73,6 +73,9 @@ points `HOME` at a fresh temp directory, defaults `CLAUDE_CONFIG_DIR`,
 because one test leaked into the real plugin data directory during
 development, which is silent and only found by looking.
 
+Before calling a change done, run the `verify` skill
+([.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md)): the CI gates, then the installed plugins in use.
+
 Run the suites with the commands in [CONTRIBUTING.md](CONTRIBUTING.md). When a
 refusal names a variable the shell exports, prefix the command with
 `env -u <NAME>`. A new bats file loads the guard as the first line of
