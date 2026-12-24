@@ -15,9 +15,10 @@ from pathlib import Path
 
 from verify import MARKETPLACE, expect, known, same
 
-# Assembled here so that this file holds nothing a secret scanner should stop.
-FAKE_KEY = "AKIA" + "Q3EGR7NXW2LTB5KD"
-FAKE_TOKEN = "ghp_" + "a1B2c3D4e5F6a7B8c9D0e1F2a3B4c5D6e7F8"
+# In two parts, so that a secret scanner does not stop this file. Not AWS's own ...EXAMPLE key:
+# gitleaks lets that one pass on purpose.
+FAKE_KEY = "AKIA" + "NOTAREALKEY23456"
+FAKE_TOKEN = "ghp_" + "NotARealToken".ljust(36, "0")
 
 
 class Kit:

@@ -569,7 +569,8 @@ def serve(run: Run, name: str, command: list, cwd: Path, port: int, env: dict | 
         process = run.start(command, cwd=cwd, out=out, env=env)
     for _ in range(150):
         with contextlib.suppress(OSError, urllib.error.URLError):
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).read()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
+                page.read()
             return f"http://127.0.0.1:{port}"
         expect(process.poll() is None, f"{name} stopped: {log.read_text()[-400:]}")
         time.sleep(0.1)
