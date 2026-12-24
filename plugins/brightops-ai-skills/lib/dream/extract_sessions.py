@@ -24,8 +24,11 @@ import datetime as dt
 import json
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import claude_env
 
 # Roughly four characters per token; used only to keep a digest inside budget.
 CHARS_PER_TOKEN = 4
@@ -208,25 +211,70 @@ def _parse_time(value) -> dt.datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
+def _start_folder(path: Path) -> str:
+    """The folder a session was started in: the first ``cwd`` in its transcript."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                cwd = record.get("cwd") if isinstance(record, dict) else None
+                if isinstance(cwd, str) and cwd:
+                    return cwd
+    except OSError:
+        pass
+    return ""
+
+
+def subfolder_transcripts(root: Path, projects_dir: Path) -> list[Path]:
+    """Transcripts of sessions started in a subfolder of the checkout ``root``.
+
+    Claude Code names a transcript directory after the folder the session was
+    started in. That name alone is ambiguous: ``app/web`` and a neighbouring
+    ``app-web`` give the same one. So the folder recorded in each transcript
+    decides, and it must belong to this very checkout. A nested worktree or
+    repository does not, nor does a folder that is gone: nothing says any more
+    which checkout it was in.
+    """
+    prefix = claude_env.slugify(root) + "-"
+    belongs: dict[str, bool] = {"": False}
+    found = []
+    for path in sorted(Path(projects_dir).glob("*/*.jsonl")):
+        if not path.parent.name.startswith(prefix):
+            continue
+        folder = _start_folder(path)
+        if folder not in belongs:
+            belongs[folder] = Path(folder).is_dir() and claude_env.project_root(Path(folder)) == root
+        if belongs[folder]:
+            found.append(path)
+    return found
+
+
 def extract(
     transcripts_dir: Path,
     since: dt.datetime | None = None,
     now: dt.datetime | None = None,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     window_days: int = DEFAULT_WINDOW_DAYS,
+    more: Sequence[Path] = (),
 ) -> Digest:
-    """Build a digest of candidate episodes from every transcript in scope."""
+    """Build a digest of candidate episodes from every transcript in scope.
+
+    ``more`` lists transcripts to read besides those in ``transcripts_dir``.
+    """
     now = dt.datetime.now(dt.timezone.utc) if now is None else now
     if since is None:
         since = now - dt.timedelta(days=window_days)
 
     digest = Digest(window_start=since.isoformat(), window_end=now.isoformat())
     transcripts_dir = Path(transcripts_dir)
-    if not transcripts_dir.is_dir():
+    if not transcripts_dir.is_dir() and not more:
         digest.retention_gap = f"No transcript directory at {transcripts_dir}."
         return digest
 
-    files = sorted(transcripts_dir.glob("*.jsonl"))
+    files = [*sorted(transcripts_dir.glob("*.jsonl")), *more]
     if not files:
         digest.retention_gap = "No session transcripts found for this project."
         return digest
