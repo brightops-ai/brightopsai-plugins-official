@@ -21,9 +21,20 @@ export default function ListingCard({ listing, onClick, index = 0 }: ListingCard
 
   const hasProfit = listing.netProfitHigh > 0
 
+  // Only for the card itself: Enter on a link or button inside it belongs to that link or button.
+  const handleKey = (e: React.KeyboardEvent) => {
+    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault()
+      onClick()
+    }
+  }
+
   return (
     <div
       onClick={onClick}
+      onKeyDown={handleKey}
+      tabIndex={0}
+      role="button"
       className="listing-card"
       style={{
         '--fade-delay': `${index * 40}ms`,
@@ -100,11 +111,8 @@ export default function ListingCard({ listing, onClick, index = 0 }: ListingCard
         <LinkButton href={listing.listingUrl} icon={<ArrowSquareOut size={11} />} label="View" />
         {listing.vendorUrl && <LinkButton href={listing.vendorUrl} icon={<Storefront size={11} />} label="Retail" />}
         {listing.reviewUrl && <LinkButton href={listing.reviewUrl} icon={<Article size={11} />} label="Review" />}
-        <button
-          type="button"
-          className="scout-btn"
-          onClick={e => e.stopPropagation()}
-        >
+        {/* No handler of its own: its click, by mouse or keyboard, reaches the card and opens the details. */}
+        <button type="button" className="scout-btn">
           <Crosshair size={11} /> Scout
         </button>
       </div>

@@ -62,7 +62,7 @@ When in doubt, run both. They may run at the same time: about 2 minutes in all.
 
 Reads the steps out of `.github/workflows/ci.yml` and runs each one as written, several at once, each in
 its own copy. A step added to CI is therefore run here too. A step it cannot run fails instead of being
-skipped. Expected: nine steps `ok`, with about 810 tests, 7 of them skipped.
+skipped. Expected: nine steps `ok`, with about 950 tests, 7 of them skipped.
 
 Different from CI, on purpose: bats runs six specs at a time; the gitleaks on `PATH` is used rather than
 a downloaded Linux one; macOS has bash 3.2, so `mapfile` is supplied. The versions in use are printed
@@ -102,7 +102,8 @@ A visual fault can pass every check. Open the pictures of the page that changed:
 | `dashboard.png`, `-dark` | two profit cards, a strip of sums, filters left, cards in columns with a gap between them; one picture, else a box icon |
 | `dashboard-table`, `-flips`, `-analytics` | aligned columns; grade bars of 1, 1, 2, 2, 1, 1 |
 | `dashboard-details` | a panel on the right over a blurred page |
-| `dashboard-390*`, `dashboard-320*` | one column, nothing cut off except the scrolling tables and search tabs |
+| `dashboard-390*`, `dashboard-320*` | one column, nothing cut off except the scrolling tables and search tabs; `-list` shows cards |
+| `dashboard-844-list` | a phone on its side: filters left, one column of cards |
 | `viewer.png`, `viewer-file` | a blue table on one leg and a small block in mid-air with a red pin |
 | `viewer-bottom` | red underside, cyan foot |
 | `viewer-split` | upper part lifted off a translucent cut plane |
@@ -125,7 +126,7 @@ For a changed script, run the changed path with an input that would have failed 
 ## Known failures
 
 Lines starting with `known:` were there before and do not fail the run. The list is `KNOWN` in
-`verify.py`. `GONE` means one was fixed: remove the entry in the same change and make the check strict.
+`verify.py`, empty today. `GONE` means one was fixed: remove the entry in the same change and make the check strict.
 Never add an entry for something your own change caused.
 
 ## Evals

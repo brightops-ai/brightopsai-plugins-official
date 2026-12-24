@@ -13,7 +13,7 @@ import shutil
 import struct
 from pathlib import Path
 
-from verify import MARKETPLACE, expect, known, same
+from verify import MARKETPLACE, expect, same
 
 # In two parts, so that a secret scanner does not stop this file. Not AWS's own ...EXAMPLE key:
 # gitleaks lets that one pass on purpose.
@@ -94,9 +94,11 @@ def dream(kit: Kit) -> str:
     same(places["memory_dir"].rstrip("/"), loaded["memory_paths"]["auto"].rstrip("/"), "memory folder")
     linked = repo.parent / "linked"
     kit.run.git(repo, "worktree", "add", "-q", str(linked))
-    theirs = kit.ask(kit.run, kit.stub, "worktree", "hello", linked)[0]["memory_paths"]["auto"]
-    ours = json.loads(kit.run.call("python3", cli, "--cwd", linked, "resolve"))["memory_dir"]
-    known("dream-worktree", ours.rstrip("/") != theirs.rstrip("/"))
+    theirs = kit.ask(kit.run, kit.stub, "worktree", "hello", linked)[0]
+    ours = json.loads(kit.run.call("python3", cli, "--cwd", linked, "resolve"))
+    same(ours["memory_dir"].rstrip("/"), theirs["memory_paths"]["auto"].rstrip("/"), "memory folder in a worktree")
+    transcript = Path(ours["transcripts_dir"]) / f"{theirs['session_id']}.jsonl"
+    expect(transcript.is_file(), "the transcript of a worktree's session is not in the folder dream reads")
 
     now = dt.datetime.now(dt.timezone.utc)
 
@@ -171,7 +173,7 @@ def dream(kit: Kit) -> str:
     copy = kit.run.inside(sent["detail"])
     expect(copy.read_text() == kit.run.inside(overview).read_text() and data in copy.parents, "deliver")
     expect(not call("deliver", "--summary-file", overview, "--destination", "command", code=2)["ok"], "deliver")
-    return "Claude Code's own memory folder found; sessions digested, memory repaired and restored"
+    return "Claude Code's own memory folder found, in a worktree too; sessions digested, memory repaired and restored"
 
 
 def blast_radius(kit: Kit) -> str:

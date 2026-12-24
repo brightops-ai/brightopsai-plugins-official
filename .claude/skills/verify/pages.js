@@ -163,7 +163,7 @@ async (page) => {
       same(await text('.listing-card-title'), 'Trail bike, 29 in <b>large</b>', 'a title with markup, as text')
       expect(await tab.locator('.listing-card-image').evaluate(i => i.naturalWidth) === 2, 'the listing picture')
       const look = name => tab.locator('.search-tabs-wrapper .tab').filter({ hasText: name }).evaluate(e => getComputedStyle(e).backgroundColor)
-      known['active-style'] = await look('Road bikes') === await look('Desk lamps')
+      expect(await look('Road bikes') !== await look('Desk lamps'), 'the chosen search to look different')
       await fits()
       await shot('dashboard')
     })
@@ -186,8 +186,13 @@ async (page) => {
       }
     })
     await step('each filter', async () => {
+      const look = name => chip(name).evaluate(e => getComputedStyle(e).backgroundColor)
       await chip('F').click()
       await reads(prices, byGrade.slice(0, 7))
+      await tab.mouse.move(0, 0)   // a chip under the pointer looks different anyway
+      await tab.waitForTimeout(300)
+      expect(await look('A') !== await look('F'), 'a chosen grade to look different')
+      expect(await look('Good') === await look('F'), 'a condition that is not chosen to look like it')
       await chip('F').click()
       const [least, most] = [tab.locator('.filter-price-range input').first(), tab.locator('.filter-price-range input').last()]
       await least.fill('100')
@@ -213,8 +218,7 @@ async (page) => {
       await reads('.grade-row-value', ['D', 'D', 'D', 'D', 'D'])
       await reads('.red-flag-item', ['Stock photos', 'Vague text'])
       const range = await text('.panel-chips')
-      known['vendor-zero'] = /\$160 0$/.test(range)
-      if (!known['vendor-zero']) expect(/\$160$/.test(range), `nothing after the median, got ${range}`)
+      expect(/\$160$/.test(range), `nothing after the median, got ${range}`)
       same(await tab.locator('.panel-actions a').first().getAttribute('href'), 'https://example.com/listing/5', 'the link')
       await fits()
       await shot('dashboard-details')
@@ -225,6 +229,36 @@ async (page) => {
       await tab.mouse.click(20, 600)
       await reads('.panel-title', [])
     })
+    await step('cards by keyboard', async () => {
+      const card = tab.locator('.listing-card').filter({ hasText: 'Folding bike' })
+      const close = async () => {
+        await reads('.panel-title', ['Folding bike'])
+        await tab.getByRole('button', { name: 'Close panel' }).click()
+        await reads('.panel-title', [])
+      }
+      // Reached with Tab, not with focus(): from the card before it, past that card's link and button.
+      await tab.locator('.listing-card').filter({ hasText: 'Old cruiser' }).locator('.scout-btn').focus()
+      await tab.keyboard.press('Tab')
+      expect(await card.evaluate(e => e === document.activeElement), 'Tab to reach the next card')
+      await tab.keyboard.press('Enter')
+      await close()
+      await card.focus()
+      await tab.keyboard.press('Space')
+      await close()
+      for (const key of ['Enter', 'Space']) {
+        await card.locator('.scout-btn').focus()
+        await tab.keyboard.press(key)
+        await close()
+      }
+      await card.locator('.scout-btn').click()
+      await close()
+      // A link in a card stays a link.
+      await card.locator('.link-btn').first().evaluate(a => a.addEventListener('click', e => { window.followed = true; e.preventDefault() }))
+      await card.locator('.link-btn').first().focus()
+      await tab.keyboard.press('Enter')
+      expect(await tab.evaluate(() => window.followed), 'Enter to follow the link')
+      await reads('.panel-title', [])
+    })
     await step('the table', async () => {
       await tab.getByRole('button', { name: 'Table view' }).click()
       await reads('.table-cell-price', byGrade)
@@ -232,9 +266,7 @@ async (page) => {
       await price.click()
       await reads('.table-cell-price', ['$50', '$80', '$100', '$150', '$200', '$300', '$500', '$1,000'])
       await price.click()
-      await tab.waitForTimeout(300)
-      known['table-sort'] = (await text('.table-cell-price')) === '$50'
-      if (!known['table-sort']) await reads('.table-cell-price', ['$1,000', '$500', '$300', '$200', '$150', '$100', '$80', '$50'])
+      await reads('.table-cell-price', ['$1,000', '$500', '$300', '$200', '$150', '$100', '$80', '$50'])
       await tab.locator('th').filter({ hasText: 'Title' }).click()
       await reads('.table-cell-title >> nth=0', ['Cargo bike with a long name that has to wrap or be cut off neatly'])
       await price.click()
@@ -276,10 +308,28 @@ async (page) => {
       await tab.locator('.search-tabs-wrapper .tab').filter({ hasText: 'Desk lamps' }).click()
       await reads(prices, ['$20', '$60'])
     })
+    await step('a slow answer for the search before', async () => {
+      // The page asks for latest.csv until it knows the searches. Here that answer is the lamps, and late.
+      let answered = 0
+      await tab.route('**/data/latest.csv', async route => {
+        const lamps = await route.fetch({ url: `${at.dashboard}/data/marketplace_results_2026-01-11_10-00.csv` })
+        await tab.waitForTimeout(1500)
+        await route.fulfill({ response: lamps })
+        answered++
+      })
+      await tab.reload()
+      await styled()
+      await reads(prices, byGrade)
+      same(answered, 0, 'late answers before the list is there')
+      for (let i = 0; i < 50 && !answered; i++) await tab.waitForTimeout(100)
+      await tab.waitForTimeout(500)
+      expect(answered, 'the late answer to arrive')
+      await reads(prices, byGrade)
+      await tab.unroute('**/data/latest.csv')
+    })
   })
 
   const phone = () => flow('dashboard-phone', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, async ({ tab, step, styled, reads, fits, shot }) => {
-    // The list gets what the header and the sums leave of the screen's height: nothing, while the bug is there.
     const list = async width => {
       await tab.goto(`${at.dashboard}/`)
       await styled()
@@ -287,20 +337,25 @@ async (page) => {
       await tab.waitForFunction(w => innerWidth === w && document.querySelectorAll('.search-tabs-wrapper .tab').length === 2, width)
       await tab.waitForTimeout(500)
       await reads(prices, byGrade)
-      known['phone-list'] = await tab.locator('.app-main-area').evaluate(e => e.getBoundingClientRect().height < 100)
-      if (!known['phone-list']) {
-        await tab.locator('.listing-card').first().tap({ position: { x: 20, y: 20 } })
-        await reads('.panel-title', ['Trail bike, 29 in <b>large</b>'])
-        await tab.getByRole('button', { name: 'Close panel' }).tap()
-        await tab.getByRole('button', { name: 'Table view' }).tap()
-      }
+      // All eight listings, not a strip of them: the page scrolls, the list does not.
+      const [inner, whole] = await tab.locator('.main-content').evaluate(e => [e.clientHeight, e.scrollHeight])
+      expect(inner > 1000 && inner >= whole, `the whole list on the page, got ${inner} of ${whole} px`)
+      await tab.locator('.listing-card').last().tap({ position: { x: 20, y: 20 } })
+      await reads('.panel-title', ['Racing bike'])
+      await tab.getByRole('button', { name: 'Close panel' }).tap()
       await fits()
     }
     for (const [width, height] of [[390, 844], [320, 640]]) {
       await step(`list, flips, details and analytics at ${width} px`, async () => {
         await tab.setViewportSize({ width, height })
         await list(width)
+        await tab.evaluate(() => scrollTo(0, 0))
         await shot(`dashboard-${width}`)
+        await tab.locator('.listing-card').first().evaluate(e => e.scrollIntoView())
+        await shot(`dashboard-${width}-list`)
+        await tab.getByRole('button', { name: 'Table view' }).tap()
+        await reads('.table-cell-price', byGrade)
+        await fits()
         await tab.getByRole('tab', { name: 'Flips' }).tap()
         await fits()
         await shot(`dashboard-${width}-flips`)
@@ -314,6 +369,12 @@ async (page) => {
         await shot(`dashboard-${width}-analytics`)
       })
     }
+    await step('the list with the phone on its side', async () => {
+      await tab.setViewportSize({ width: 844, height: 390 })
+      await list(844)
+      await tab.locator('.listing-card').first().evaluate(e => e.scrollIntoView())
+      await shot('dashboard-844-list')
+    })
   })
 
   // ---- print-audit viewer: bad.stl has five findings, one of them a block floating at (9, 9, 8) ----

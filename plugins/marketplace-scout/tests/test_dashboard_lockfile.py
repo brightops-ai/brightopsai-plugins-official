@@ -100,6 +100,23 @@ class TestDashboardLockfile(unittest.TestCase):
             "locked zod is inside the vulnerable range of GHSA-mrhx-c7xc-m3w5 (< 4.6.6)",
         )
 
+    def test_lint_dependencies_are_patched(self) -> None:
+        # Vulnerable: cross-spawn 7.0.0 - 7.1.0 (GHSA-ghv9-86vm-4v8m,
+        # GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) and minimatch
+        # 11.0.6 - 11.0.9 (GHSA-3924-r96c-gp9w).
+        for name, first, last in (
+            ("cross-spawn", (7, 0, 0), (7, 1, 0)),
+            ("minimatch", (11, 0, 6), (11, 0, 9)),
+        ):
+            copies = {
+                path: parse_version(meta["version"])
+                for path, meta in self.packages.items()
+                if path.split("node_modules/")[-1] == name
+            }
+            self.assertTrue(copies, f"{name} is no longer locked; drop it from this test")
+            for path, locked in copies.items():
+                self.assertFalse(first <= locked <= last, f"{path} {locked} has a known advisory")
+
     def test_zod_range_cannot_resolve_to_a_vulnerable_release(self) -> None:
         # The floor of the declared range is what a regenerated lockfile may
         # fall back to, so it has to be patched as well.
@@ -209,6 +226,7 @@ class TestShippedDigests(unittest.TestCase):
             ("SHIPPED_PACKAGE_JSON", "shipped-manifest-first.json"),
             ("SHIPPED_PACKAGE_JSON", "shipped-manifest-1.3.0.json"),
             ("SHIPPED_PACKAGE_LOCK", "shipped-lockfile-1.3.0.json"),
+            ("SHIPPED_PACKAGE_LOCK", "shipped-lockfile-1.3.1.json"),
         ):
             self.assertIn(
                 sha256_file(FIXTURES / fixture),

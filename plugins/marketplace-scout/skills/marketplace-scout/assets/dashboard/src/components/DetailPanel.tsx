@@ -55,7 +55,7 @@ export default function DetailPanel({ listing, onClose }: DetailPanelProps) {
                 <span className="price-chip-label">Median</span>
                 ${listing.marketPriceMedian}
               </span>
-              {listing.vendorPrice && (
+              {listing.vendorPrice !== null && listing.vendorPrice > 0 && (
                 <span className="price-chip price-chip--accent">
                   <span className="price-chip-label">Retail</span>
                   ${listing.vendorPrice.toLocaleString()}
