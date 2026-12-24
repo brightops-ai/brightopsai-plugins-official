@@ -69,8 +69,13 @@ def cmd_audit(args) -> int:
 def cmd_extract(args) -> int:
     found = _locations(args)
     directory = Path(args.transcripts_dir) if args.transcripts_dir else found.transcripts_dir
+    # With CLAUDE_CODE_PROJECT_DIR_NAME set, every session is in the one directory.
+    more = []
+    if not args.transcripts_dir and directory.name == claude_env.slugify(found.project_root):
+        more = extract_sessions.subfolder_transcripts(found.project_root, directory.parent)
     digest = extract_sessions.extract(
         directory,
+        more=more,
         since=_since(args),
         token_budget=args.token_budget,
         window_days=args.window_days,

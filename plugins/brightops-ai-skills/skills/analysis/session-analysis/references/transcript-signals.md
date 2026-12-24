@@ -2,8 +2,8 @@
 
 ## Record shapes
 
-Session transcripts are JSON Lines under the project directory, one record per
-line. The records that matter:
+Session transcripts are JSON Lines, one record per line, in a directory named
+after the folder the session was started in. The records that matter:
 
 | `type` | Carries |
 |---|---|

@@ -46,17 +46,18 @@ export default function ListingTable({ listings, sortField, sortAsc, onSort, onS
             {COLUMNS.map(col => (
               <th
                 key={col.key}
-                onClick={() => onSort(col.key)}
+                className="table-sort-header"
+                aria-sort={sortField === col.key ? (sortAsc ? 'ascending' : 'descending') : undefined}
                 style={{ width: col.width }}
               >
-                <span className="table-sort-indicator">
+                <button type="button" className="table-sort-btn" onClick={() => onSort(col.key)}>
                   {col.label}
                   {sortField === col.key && (
                     sortAsc
                       ? <CaretUp size={10} weight="bold" color="var(--color-accent)" />
                       : <CaretDown size={10} weight="bold" color="var(--color-accent)" />
                   )}
-                </span>
+                </button>
               </th>
             ))}
           </tr>

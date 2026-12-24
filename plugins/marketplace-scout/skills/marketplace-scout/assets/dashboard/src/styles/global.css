@@ -918,10 +918,29 @@ a:hover {
   font-weight: 700;
 }
 
-.table-sort-indicator {
+/* The button fills its header, so the whole cell sorts. */
+.data-table .table-sort-header {
+  padding: 0;
+}
+
+.table-sort-btn {
   display: flex;
   align-items: center;
   gap: 3px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+/* Inside the cell: the scrolling table cuts off anything beyond its edge. */
+.table-sort-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 /* ──────────────────────────────────────────────
