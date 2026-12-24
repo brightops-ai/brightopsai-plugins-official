@@ -67,7 +67,7 @@ export default function Sidebar({
               {GRADES.map(g => (
                 <button
                   key={g}
-                  className={`chip ${filters.grades.has(g) ? 'active' : ''}`}
+                  className={`chip ${filters.grades.has(g) ? 'chip--active' : ''}`}
                   onClick={() => toggleGrade(g)}
                 >
                   {g}
@@ -100,7 +100,7 @@ export default function Sidebar({
                 {conditions.map(c => (
                   <button
                     key={c}
-                    className={`chip ${filters.conditions.has(c) ? 'active' : ''}`}
+                    className={`chip ${filters.conditions.has(c) ? 'chip--active' : ''}`}
                     onClick={() => toggleCondition(c)}
                   >
                     {c}
@@ -141,7 +141,7 @@ export default function Sidebar({
                 {searchTerms.map(t => (
                   <button
                     key={t}
-                    className={`chip ${filters.searchTerms.size === 0 || filters.searchTerms.has(t) ? 'active' : ''}`}
+                    className={`chip ${filters.searchTerms.size === 0 || filters.searchTerms.has(t) ? 'chip--active' : ''}`}
                     onClick={() => toggleSearchTerm(t)}
                   >
                     {t}

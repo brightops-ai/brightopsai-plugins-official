@@ -43,8 +43,9 @@ uninstalled from its last scope. See the change-classification reference.
 
 ## Scope
 
-The current project by default. Project identity comes from the git repository
-root, so worktrees of one repository share one memory directory and one scope.
+The current project by default. Worktrees of one repository share one memory
+directory, as they do in Claude Code. Session transcripts are kept per worktree,
+so a run in a worktree reads that worktree's sessions only.
 
 Analysing every project at once is a different and harder problem —
 consolidating across projects means deciding what is general rather than local —

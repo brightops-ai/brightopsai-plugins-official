@@ -65,19 +65,7 @@ NEEDED = ["sandbox-exec", "claude", "git", "gitleaks", "node", "npm", "uv"]
 OFFLINE = {"npm_config_offline": "true", "UV_OFFLINE": "1"}
 
 # Failures that were there before your change. Remove an entry when the bug is fixed.
-KNOWN = {
-    "dream-worktree": "in a linked git worktree `dream resolve` names a memory directory that "
-    "Claude Code does not use",
-    "dashboard-lint": "`npm run lint` has one error, react-hooks/set-state-in-effect in "
-    "useListings.ts",
-    "phone-list": "on a phone the dashboard's list of finds is 0 px high, so no listing can be seen "
-    "(.app-shell and .app-main-area in global.css)",
-    "active-style": "the chosen search tab and filter chips look like the others: SearchTabs.tsx and Sidebar.tsx "
-    "set `active`, global.css styles `tab--active` and `chip--active`",
-    "table-sort": "a second click on a dashboard column does not reverse the order (toggleSort in useListings.ts)",
-    "vendor-zero": "a listing with vendor_price 0, as csv-schema.md asks for, shows a stray 0 in its details "
-    "(DetailPanel.tsx)",
-}
+KNOWN: dict[str, str] = {}
 
 # Kernel-enforced. Home folders, other volumes and temp files cannot be read, except this run's own
 # folder, the download cache, `tmp*` in the temp folder (macOS mktemp ignores TMPDIR) and the tools
@@ -646,9 +634,7 @@ def dashboard(run: Run, cache: dict[str, Path]) -> tuple[str, str]:
     run.call("npm", "run", "build", cwd=folder)
     lint = json.loads(run.outcome("npx", "eslint", ".", "-f", "json", cwd=folder)[1])
     found = [(Path(f["filePath"]).name, m["ruleId"]) for f in lint for m in f["messages"]]
-    old = ("useListings.ts", "react-hooks/set-state-in-effect")
-    expect(not (new := [f for f in found if f != old]), f"lint: {new}")
-    known("dashboard-lint", old in found)
+    expect(lint and not found, f"lint: {found}")
     port = free_port()
     command = ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", port, "--strictPort"]
     return "installed, built, linted, served", serve(run, "dashboard", command, folder, port)

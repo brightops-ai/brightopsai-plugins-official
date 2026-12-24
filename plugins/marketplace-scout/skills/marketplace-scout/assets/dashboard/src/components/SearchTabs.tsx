@@ -28,7 +28,7 @@ export default function SearchTabs({ sessions, activeSearchId, onSelectSearch }:
           return (
             <button
               key={session.id}
-              className={`tab ${isActive ? 'active' : ''}`}
+              className={`tab ${isActive ? 'tab--active' : ''}`}
               onClick={() => onSelectSearch(session)}
               tabIndex={0}
             >
