@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { X, ArrowSquareOut, Storefront, Article, ShieldCheck, Star, Clock, Images, Warning, MapPin, TrendUp } from '@phosphor-icons/react'
 import type { Listing } from '@/types/listing'
 import GradeBadge from './GradeBadge'
@@ -9,6 +10,22 @@ interface DetailPanelProps {
 }
 
 export default function DetailPanel({ listing, onClose }: DetailPanelProps) {
+  // Closing the panel, in whatever way, gives the focus back to what opened it.
+  useEffect(() => {
+    const opener = document.activeElement
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true })
+    }
+  }, [])
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', handleKey)
+    return () => document.removeEventListener('keydown', handleKey)
+  }, [onClose])
+
   const pctColor = listing.priceVsMarket <= -10
     ? 'var(--color-grade-a)'
     : listing.priceVsMarket >= 10

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-24
+
+### Fixed
+
+- Dashboard: the table could not be sorted from the keyboard. Its headers are
+  now buttons, and screen readers are told which column sorts and which way.
+- Dashboard: Enter on the link in a row of the flips page opened the details
+  instead of following the link.
+- Dashboard: Escape did not close the details. It does now, and closing them
+  in any way gives the focus back to what opened them.
+
+### Notes
+
+- As with 1.3.2, a dashboard that already exists does not get these fixes. See
+  the note there.
+
 ## [1.3.2] - 2026-12-24
 
 ### Fixed

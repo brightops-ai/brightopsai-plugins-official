@@ -1,5 +1,6 @@
 """Auto-fixes stay mechanical, delivery never guesses, the CLI stays a contract."""
 
+import datetime as dt
 import io
 import json
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
-from dream import cli, delivery, fixes, memory_audit, snapshot
+from dream import claude_env, cli, delivery, fixes, memory_audit, snapshot
 
 
 class FixesTest(unittest.TestCase):
@@ -259,6 +260,47 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.exists())
         self.assertEqual(payload["written"], str(out))
+
+    def test_extract_reads_sessions_started_in_a_subfolder(self):
+        base = self.tmp.resolve() / "work"
+        root, inside, nested = base / "app", base / "app" / "web", base / "app" / "nested"
+        neighbour, gone = base / "app-web", base / "app" / "gone"
+        for folder in (inside, nested, neighbour):
+            folder.mkdir(parents=True)
+        for repository in (root, nested):
+            subprocess.run(["git", "init", "-q", str(repository)], check=True, capture_output=True)
+        projects = base / "config" / "projects"
+        env = {"CLAUDE_CONFIG_DIR": str(projects.parent)}
+
+        def session(name, folder):
+            # The first line of a real transcript has no cwd; a later one may differ.
+            directory = projects / claude_env.slugify(folder)
+            directory.mkdir(parents=True, exist_ok=True)
+            now = dt.datetime.now(dt.timezone.utc).isoformat()
+            stop = {"content": "[Request interrupted by user]"}
+            lines = [
+                {"type": "mode"},
+                {"type": "user", "timestamp": now, "cwd": str(folder), "message": stop},
+                {"type": "system", "cwd": str(root)},
+            ]
+            text = "".join(json.dumps(line) + "\n" for line in lines)
+            (directory / f"{name}.jsonl").write_text(text, encoding="utf-8")
+
+        def read(start, **more):
+            with unittest.mock.patch.dict(os.environ, env | more):
+                _, payload = self.run_cli(["--cwd", str(start), "extract"])
+            return sorted(e["session"] for e in payload["episodes"])
+
+        session("inside", inside)
+        self.assertEqual(read(root), ["inside"])  # with no session at the root yet
+        session("root", root)
+        session("nested", nested)
+        session("neighbour", neighbour)  # shares its directory name with app/web
+        session("gone", gone)
+        self.assertEqual(read(root), ["inside", "root"])
+        self.assertEqual(read(inside), ["inside", "root"])
+        self.assertEqual(read(nested), ["nested"])
+        self.assertEqual(read(root, CLAUDE_CODE_PROJECT_DIR_NAME="shared"), [])
 
     def test_snapshot_then_restore_round_trips(self):
         code, taken = self.run_cli(["snapshot", "--memory-dir", str(self.memory)])

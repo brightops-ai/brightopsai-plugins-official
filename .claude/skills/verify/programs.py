@@ -99,6 +99,14 @@ def dream(kit: Kit) -> str:
     same(ours["memory_dir"].rstrip("/"), theirs["memory_paths"]["auto"].rstrip("/"), "memory folder in a worktree")
     transcript = Path(ours["transcripts_dir"]) / f"{theirs['session_id']}.jsonl"
     expect(transcript.is_file(), "the transcript of a worktree's session is not in the folder dream reads")
+    # A session started in a subfolder is kept under that folder's name.
+    inside = repo / "packages"
+    inside.mkdir()
+    started = kit.ask(kit.run, kit.stub, "subfolder", "hello", inside)[0]
+    projects = kit.run.inside(places["transcripts_dir"]).parent
+    found = list(projects.glob(f"*/{started['session_id']}.jsonl"))
+    same([p.parent.name for p in found], [Path(places["transcripts_dir"]).name + "-packages"], "subfolder's transcripts")
+    same(call("extract")["sessions_read"], 2, "sessions read: one at the root, one in the subfolder")
 
     now = dt.datetime.now(dt.timezone.utc)
 
@@ -129,10 +137,11 @@ def dream(kit: Kit) -> str:
     transcripts = kit.run.inside(places["transcripts_dir"])
     transcripts.mkdir(parents=True, exist_ok=True)
     for old in transcripts.glob("*.jsonl"):
-        old.unlink()  # the two sessions above
+        old.unlink()  # the session above
+    kit.run.inside(found[0]).write_text(record("user", "[Request interrupted by user]", cwd=str(inside)) + "\n")
     (transcripts / "one.jsonl").write_text("\n".join(lines) + "\n")
     digest = call("extract")
-    want = {"permission-denied": 1, "quick-turn-after-edit": 1, "tool-failure": 1}
+    want = {"interrupted": 1, "permission-denied": 1, "quick-turn-after-edit": 1, "tool-failure": 1}
     same(digest["episode_counts"], want, "episodes")
     failure = next(e for e in digest["episodes"] if e["kind"] == "tool-failure")
     same(failure["occurrences"], 2, "the same failure twice is one episode, seen")
@@ -173,7 +182,7 @@ def dream(kit: Kit) -> str:
     copy = kit.run.inside(sent["detail"])
     expect(copy.read_text() == kit.run.inside(overview).read_text() and data in copy.parents, "deliver")
     expect(not call("deliver", "--summary-file", overview, "--destination", "command", code=2)["ok"], "deliver")
-    return "Claude Code's own memory folder found, in a worktree too; sessions digested, memory repaired and restored"
+    return "Claude Code's own memory folder found, in a worktree too; sessions digested, a subfolder's too, memory repaired and restored"
 
 
 def blast_radius(kit: Kit) -> str:

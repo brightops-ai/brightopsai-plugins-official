@@ -138,7 +138,7 @@ export default function FlipsView({ listings, onSelect }: FlipsViewProps) {
             <tbody>
               {flips.map(({ listing: l, ebayFees, estShipping, profit, roi }) => (
                 <tr key={l.id} onClick={() => onSelect(l)} tabIndex={0} role="button"
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(l) } }}>
+                  onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSelect(l) } }}>
                   <td><GradeBadge grade={l.grade} size="sm" /></td>
                   <td className="table-cell-title">{l.title}</td>
                   <td className="table-cell-price">${l.price.toLocaleString()}</td>

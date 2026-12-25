@@ -101,6 +101,7 @@ A visual fault can pass every check. Open the pictures of the page that changed:
 |---|---|
 | `dashboard.png`, `-dark` | two profit cards, a strip of sums, filters left, cards in columns with a gap between them; one picture, else a box icon |
 | `dashboard-table`, `-flips`, `-analytics` | aligned columns; grade bars of 1, 1, 2, 2, 1, 1 |
+| `dashboard-table-focus` | a ring round the Price header, inside its cell |
 | `dashboard-details` | a panel on the right over a blurred page |
 | `dashboard-390*`, `dashboard-320*` | one column, nothing cut off except the scrolling tables and search tabs; `-list` shows cards |
 | `dashboard-844-list` | a phone on its side: filters left, one column of cards |

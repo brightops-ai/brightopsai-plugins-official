@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A repo-part `enforcement` lead that names the hook configuration the
   repository carries. Whether a clone has it active stays a machine lead.
 
+## [1.5.4] - 2026-12-24
+
+### Fixed
+
+- `dream` and `session-analysis`: sessions started in a subfolder of the
+  repository were not read. Claude Code keeps their transcripts in a directory
+  named after that subfolder. They are now read as well. Nested worktrees and
+  repositories stay separate, and a subfolder that no longer exists is skipped.
+
 ## [1.5.3] - 2026-12-24
 
 ### Fixed
