@@ -97,8 +97,7 @@ assert_no_staging_left() {
   grep -qx 'lockfile=present' "$NPM_LOG"
   # npm runs in a staging directory beside the target, never in the target.
   grep -q "^cwd=.*/\.dashboard-staging\.[^/]*/dashboard\$" "$NPM_LOG"
-  run grep -qx "cwd=$CLAUDE_PLUGIN_DATA/dashboard" "$NPM_LOG"
-  [ "$status" -ne 0 ]
+  [ "$(grep -cx "cwd=$CLAUDE_PLUGIN_DATA/dashboard" "$NPM_LOG")" -eq 0 ]
 
   [ -f "$CLAUDE_PLUGIN_DATA/dashboard/node_modules/complete" ]
   [ -f "$CLAUDE_PLUGIN_DATA/dashboard/package-lock.json" ]

@@ -65,7 +65,8 @@ its own copy. A step added to CI is therefore run here too. A step it cannot run
 skipped. Expected: ten steps `ok`, with about 990 tests, 7 of them skipped.
 
 Different from CI, on purpose: bats runs six specs at a time; the gitleaks on `PATH` is used rather than
-a downloaded Linux one; macOS has bash 3.2, so `mapfile` is supplied. The versions in use are printed
+a downloaded Linux one; macOS has bash 3.2, so `mapfile` is supplied. That bash also ignores a
+failing `[[ ]]` in the middle of a bats test, so such a failure shows only in CI. The versions in use are printed
 next to CI's. When a step passes here and fails in CI, compare those first.
 
 ## 2. `use`
