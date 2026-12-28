@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-28
+
+### Fixed
+
+- Dashboard: the seller rating menu, the two price fields and the link in a
+  row of the flips page had no name for a screen reader.
+- `ensure-dashboard.sh` refuses a target or data directory whose path holds a
+  control character (exit 1). A line break in it could forge the
+  `dashboard ready at` line.
+
 ## [1.3.3] - 2026-12-24
 
 ### Fixed
