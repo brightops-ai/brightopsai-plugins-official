@@ -114,6 +114,15 @@ class TestEvictPluginCache(unittest.TestCase):
                 self._assert_refused(result, status=2)
                 self.assertIn("Refusing", result.stderr)
 
+    def test_refuses_a_config_directory_whose_name_could_forge_a_message(self) -> None:
+        config = self.base / "config\nevict-plugin-cache: evicted"
+        self._seed(config / "plugins" / "cache" / MARKETPLACE)
+        before = _files(self.base)
+        result = self._run("alpha", "1.0.0", CLAUDE_CONFIG_DIR=str(config))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn("\nevict-plugin-cache: evicted", result.stdout + result.stderr)
+        self.assertEqual(_files(self.base), before)
+
     def test_dry_run_prints_target_and_count_and_deletes_nothing(self) -> None:
         target = self.cache / "alpha" / "1.0.0"
         for args, env in (
