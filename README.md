@@ -26,7 +26,7 @@
 | **[agent-teams](plugins/agent-teams)** | 1.2.3 | Deprecated; a replacement skill will be published separately. Orchestrate multi-agent Claude Code teams for parallel research, review, debugging, and feature development. |
 | **[marketplace-scout](plugins/marketplace-scout)** | 1.3.4 | Search Facebook Marketplace for products, analyze listings with market research, grade them A+ through F, save to CSV, and serve an interactive dashboard. Supports deal-finding and resale arbitrage. |
 | **[adversarial-review](plugins/adversarial-review)** | 1.5.1 | Use Grok (`grok.com`) as an adversarial reviewer to stress-test plans, designs, and working documents via Playwright browser automation. |
-| **[brightops-ai-skills](plugins/brightops-ai-skills)** | 1.6.0 | BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, and auditing a repo and dev setup for agent blast radius. |
+| **[brightops-ai-skills](plugins/brightops-ai-skills)** | 1.7.0 | BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, auditing a repo and dev setup for agent blast radius, making a repo ready for agents, and turning past bugs into CI checks. |
 | **[t3-code](plugins/t3-code)** | 0.1.1 | Operate the T3 Code desktop app from inside its own agent threads: restart it without losing other threads' work, and give every session 1Password secrets through a service account and op:// references. |
 | **[print-audit](plugins/print-audit)** | 0.1.0 | Audit 3D print models (.3mf, .stl, .obj) for FDM printability, Bambu Studio slicer warnings, floating islands, overhangs, and anisotropic statics, with quantified % delta fix tables and a local 3D viewer. |
 
@@ -93,12 +93,14 @@ See [plugins/adversarial-review/README.md](plugins/adversarial-review/README.md)
 
 ### brightops-ai-skills
 
-Eight workflow skills in one plugin: prompt shaping (`improve-prompt`,
+Ten workflow skills in one plugin: prompt shaping (`improve-prompt`,
 `calibrate-style`), memory consolidation and auditing (`dream`,
 `improve-memory`), transcript episode extraction (`session-analysis`),
 run-summary delivery (`send-result`), verified tmux session spawning
-(`spawn-session`), and a portable cross-harness blast-radius safety audit
-(`blast-radius-audit`). Invoke by namespaced name, for example
+(`spawn-session`), and three portable skills for any agent: a blast-radius
+safety audit (`blast-radius-audit`), an audit of how ready a repository is for
+agents (`agent-ready`), and checks made from past bugs (`past-bug-checks`).
+Invoke by namespaced name, for example
 `/brightops-ai-skills:improve-prompt`. Dream scheduling needs Claude Code
 v2.1.196+. See [plugins/brightops-ai-skills/README.md](plugins/brightops-ai-skills/README.md).
 

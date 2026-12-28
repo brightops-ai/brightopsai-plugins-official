@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
+### Added
+
+- `agent-ready` skill (`skills/quality/`): audits a repository, or a folder of
+  them, for what an agent needs to work well and safely on its own, changing
+  nothing. It shows a table with evidence, does only the rows the user picks,
+  and proves each one. It applies advice by Boris Cherny
+  (<https://x.com/bcherny/status/2135821781680509089>,
+  <https://x.com/bcherny/status/2135852965693190250>).
+- `past-bug-checks` skill (`skills/quality/`): turns past bugs into checks
+  after an idea by Boris Cherny
+  (<https://x.com/bcherny/status/2136639215517786301>). The newest fifth of
+  the bugs is set aside unread, a catch counts only when the check was seen
+  failing, and the two groups are never added together. Its script
+  `past_bugs.py` lists likely fixes and does the counting.
+
 ## [1.6.0] - 2026-11-23
 
 ### Changed
