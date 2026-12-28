@@ -93,7 +93,14 @@ jobs:
           fi
 
       - name: Shellcheck
-        run: git ls-files -z -- '*.sh' '*.bash' | xargs -0 -r shellcheck -x -P SCRIPTDIR
+        # In a bats file only SC2314 and SC2315: a `!` line that cannot fail its test.
+        run: |
+          git ls-files -z -- '*.sh' '*.bash' '.githooks/*' | xargs -0 -r shellcheck -x -P SCRIPTDIR
+          git ls-files -z -- '*.bats' | xargs -0 -r shellcheck --include=SC2314,SC2315
+
+      - name: Dashboard check
+        # Works in a temporary copy: nothing is installed in this checkout.
+        run: node scripts/check-dashboard.mjs
 
       - name: Gitleaks
         env:

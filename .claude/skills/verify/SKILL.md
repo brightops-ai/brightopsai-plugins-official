@@ -56,13 +56,13 @@ macOS sandbox around every process except the browser. Keep to it in anything ru
 | The prompt of `improve-prompt` | `gates`, `use`, and offer an eval (below) |
 | `ci.yml` or this skill | both, and see "Keep it honest" |
 
-When in doubt, run both. They may run at the same time: about 2 minutes in all.
+When in doubt, run both. They may run at the same time: 2 to 4 minutes in all, longer when the machine is busy.
 
 ## 1. `gates`
 
 Reads the steps out of `.github/workflows/ci.yml` and runs each one as written, several at once, each in
 its own copy. A step added to CI is therefore run here too. A step it cannot run fails instead of being
-skipped. Expected: nine steps `ok`, with about 950 tests, 7 of them skipped.
+skipped. Expected: ten steps `ok`, with about 990 tests, 7 of them skipped.
 
 Different from CI, on purpose: bats runs six specs at a time; the gitleaks on `PATH` is used rather than
 a downloaded Linux one; macOS has bash 3.2, so `mapfile` is supplied. The versions in use are printed
