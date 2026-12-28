@@ -11,10 +11,11 @@ Sources:
 
 With the desktop app integration on, `op` authenticates through the app.
 `op signin` "is idempotent. It only prompts for authentication if you aren't
-already authenticated." The documented form sets the session in one step:
+already authenticated." The documented form, with quotes added, sets the
+session in one step:
 
 ```bash
-eval $(op signin --account <shorthand|signin-address|account-id|user-id>)
+eval "$(op signin --account <shorthand|signin-address|account-id|user-id>)"
 ```
 
 With several accounts, the CLI uses `--account`, then `OP_ACCOUNT`, then the
