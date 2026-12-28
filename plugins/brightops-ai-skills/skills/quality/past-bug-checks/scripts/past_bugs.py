@@ -30,6 +30,7 @@ FIX_IN_BODY = re.compile(r"^\s*fix(?:es|ed)?:?\s+(?:[\w./-]*#\d+|[0-9a-f]{7,}\b|
 OUTCOMES = ("caught", "judged", "not caught", "left out")
 PROOFS = ("old code", "put back")
 GROUPS = {"design": "Bugs the checks were designed from", "set aside": "Bugs set aside, the forecast"}
+GIT_SECONDS = 300  # the log of a very large repository takes minutes
 LAST_SECOND = 253402300799  # year 9999, the last one datetime can show
 
 
@@ -44,11 +45,16 @@ def clean(text: str) -> str:
 
 def git(repo: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
-    env.update(GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, check=False)
+        done = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=GIT_SECONDS, check=False,
+        )  # fmt: skip
     except FileNotFoundError:
         raise Refused("git is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise Refused(f"git {args[0]} took over {GIT_SECONDS} seconds; in a very large history use --since") from None
     if done.returncode:
         raise Refused("git: " + clean(done.stderr.decode("utf-8", "replace")))
     return done.stdout.decode("utf-8", "replace")
@@ -170,7 +176,7 @@ def read_ledger(path: Path) -> tuple[dict, list[tuple[int, dict]]]:
     try:
         head = rows[0][1]
         seconds(head["cutoff"])
-        [int(head["listed"][group]) for group in GROUPS]
+        head["listed"] = {group: int(head["listed"][group]) for group in GROUPS}
     except (IndexError, KeyError, TypeError, ValueError, AttributeError):
         raise Refused("line 1 must be the one `list` wrote, with the cut-off date") from None
     return head, rows[1:]

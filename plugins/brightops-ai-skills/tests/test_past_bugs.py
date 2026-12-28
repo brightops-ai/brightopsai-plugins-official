@@ -5,6 +5,7 @@ Expected values are worked out from the invented repository each test builds.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -152,6 +153,17 @@ class TestList(Case):
         self.init("fix: a")
         self.assertIn("none is left to design from", self.list())
 
+    def test_a_git_that_hangs_is_given_up(self) -> None:
+        spec = importlib.util.spec_from_file_location("past_bugs", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        (self.root / "git").write_text("#!/bin/sh\nexec sleep 20\n", encoding="utf-8")
+        (self.root / "git").chmod(0o755)
+        module.GIT_SECONDS = 0.2
+        with mock.patch.dict(os.environ, {"PATH": f"{self.root}:{os.environ['PATH']}"}):
+            with self.assertRaisesRegex(module.Refused, "git log took over"):
+                module.git(self.root, "log")
+
     def test_the_repository_is_not_changed(self) -> None:
         self.init("fix: a", "fix: b")
         inside = {p: p.read_bytes() for p in self.repo.rglob("*") if p.is_file()}
@@ -242,6 +254,12 @@ class TestTally(Case):
         self.filled.append({**gone, "id": "issue 5"})
         self.assertIn('rows are gone from "design"', self.tally(code=2))
 
+    def test_counts_written_as_text_still_count(self) -> None:
+        self.head["listed"] = {"design": "16", "set aside": "4"}
+        self.assertIn("0 of 16", self.tally())
+        self.filled.pop(0)
+        self.assertIn('rows are gone from "design"', self.tally(code=2))
+
     def test_before_the_set_aside_bugs_are_scored(self) -> None:
         for row in self.filled[-4:]:
             row.update(cause="", outcome="")
@@ -257,7 +275,3 @@ class TestTally(Case):
                 self.ledger.write_text(text, encoding="utf-8")
                 self.assertIn("past_bugs:", self.run_script("tally", self.ledger, code=2))
         self.assertIn("cannot read", self.run_script("tally", self.root / "none", code=2))
-
-
-if __name__ == "__main__":
-    unittest.main()
