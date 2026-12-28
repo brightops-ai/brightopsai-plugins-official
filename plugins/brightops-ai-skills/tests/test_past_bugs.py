@@ -147,9 +147,9 @@ class TestList(Case):
 
     def test_where_the_ledger_may_go(self) -> None:
         self.init("fix: a", "fix: b")
-        self.ledger.write_text("mine")
+        self.ledger.write_text("mine", encoding="utf-8")
         self.assertIn("exists already", self.list(code=2))
-        self.assertEqual(self.ledger.read_text(), "mine")
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), "mine")
         link = self.root / "link"
         link.symlink_to(self.repo)
         for path in (self.repo / "l", link / "l", self.repo / ".git" / "l", self.root / "none" / "l"):
@@ -157,7 +157,7 @@ class TestList(Case):
                 self.ledger = path
                 self.list(code=2)
                 self.assertFalse(path.exists())
-        (self.repo / ".gitignore").write_text("*.jsonl\n")
+        (self.repo / ".gitignore").write_text("*.jsonl\n", encoding="utf-8")
         self.ledger = self.repo / "l.jsonl"
         self.list()
 
@@ -240,7 +240,7 @@ class TestTally(Case):
     def test_a_broken_ledger_is_refused(self) -> None:
         for text in ("", "[]", "{}", "not json", '{"cutoff": 5, "listed": {}}', "[" * 100000, '{"cutoff": "2026-01-01"}\n[]'):
             with self.subTest(text=text[:40]):
-                self.ledger.write_text(text)
+                self.ledger.write_text(text, encoding="utf-8")
                 self.assertIn("past_bugs:", self.run_script("tally", self.ledger, code=2))
         self.assertIn("cannot read", self.run_script("tally", self.root / "none", code=2))
 

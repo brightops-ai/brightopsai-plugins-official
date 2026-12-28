@@ -196,13 +196,14 @@ def row_problem(row: dict, cutoff: float) -> str:
 
 def tally(args: argparse.Namespace) -> None:
     head, rows = read_ledger(Path(args.ledger).expanduser())
+    cutoff = seconds(head["cutoff"])
     problems, seen = [], set()
     counts = {group: dict.fromkeys(OUTCOMES, 0) for group in GROUPS}
     commits = dict.fromkeys(GROUPS, 0)
     for number, row in rows:
         if args.design_only and row.get("group") == "set aside":
             continue
-        problem = row_problem(row, seconds(head["cutoff"]))
+        problem = row_problem(row, cutoff)
         if not problem and row["id"] in seen:
             problem = "this id is listed twice"
         if problem:

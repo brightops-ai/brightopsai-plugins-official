@@ -229,12 +229,12 @@ def past_bugs(kit: Kit) -> str:
     ledger = folder / "ledger.jsonl"
     text = kit.run.call("python3", script, "list", "--repo", repo, "--out", ledger)
     expect("Cut-off: 2026-01-05T12:00:00Z" in text, f"cut-off: {text}")
-    head, *rows = [json.loads(line) for line in kit.run.inside(ledger).read_text().splitlines()]
+    head, *rows = [json.loads(line) for line in kit.run.inside(ledger).read_text(encoding="utf-8").splitlines()]
     same([row.get("title") for row in rows], [f"fix: bug {n}" for n in range(1, 5)] + [None], "titles")
     kit.run.call("python3", script, "tally", ledger, code=2)
     for row, outcome in zip(rows, ("caught", "judged", "not caught", "left out", "caught")):
         row.update(cause="c", check="lint", why="typo", outcome=outcome, proof="old code")
-    kit.run.inside(ledger).write_text("".join(json.dumps(row) + "\n" for row in (head, *rows)))
+    kit.run.inside(ledger).write_text("".join(json.dumps(row) + "\n" for row in (head, *rows)), encoding="utf-8")
     text = kit.run.call("python3", script, "tally", ledger)
     expect("designed from: 1 of 3 caught and proven (33 %)" in text and "forecast: 1 of 1 " in text, f"tally: {text}")
     return "newest of five fixes set aside without its title, an unfilled list refused, two groups counted apart"
