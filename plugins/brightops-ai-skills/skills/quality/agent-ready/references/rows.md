@@ -4,10 +4,17 @@ Read only the rows that were picked.
 
 ## Backup and remote
 
-Before a first push, look for secrets and large files in the whole history, not only today's files: a
-secret scanner if one is installed, else say that none ran. A secret found means stop: it has to be
-replaced by its owner, and removing it from history is their decision. Ask which account or organisation.
-Make the repository private. Commit unfinished work to a branch of its own rather than to the default one.
+Before anything is committed or pushed, look for secrets and large files in all of it: uncommitted and
+untracked files, stashes, and every commit the remote does not have, which for a first push is the whole
+history. Use a secret scanner if one is installed, else say that none ran. A secret found means stop: it has
+to be replaced by its owner, and removing it from history is their decision.
+
+Commit unfinished work to a branch of its own rather than to the default one, and leave out credential files,
+also those git does not ignore.
+
+- **No remote yet:** ask which account or organisation, and create the new repository as private.
+- **A remote exists:** leave its visibility as it is. If it is public, tell the user that pushing publishes
+  this work, and ask first.
 
 **Proof:** `git ls-remote` shows the same commit ids as the local branches, and a fresh clone has the files.
 

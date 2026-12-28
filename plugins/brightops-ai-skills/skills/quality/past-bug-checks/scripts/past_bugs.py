@@ -135,8 +135,12 @@ def list_bugs(args: argparse.Namespace) -> None:
     print(f"Cut-off: {iso(cutoff)}. A bug fixed at or after this moment is set aside, wherever it was found.")
     before = git(repo, "rev-list", "-1", f"--before={iso(cutoff - 1)}", "HEAD", "--").strip()
     if before:
-        print("Design the checks in a copy that does not have the set-aside fixes yet:")
+        print("Design the checks in a copy from before the cut-off:")
         print(f"  git worktree add --detach <temp folder> {before}")
+        aside = {row["id"] for row in rows if row["group"] == "set aside"}
+        if early := len(aside & set(git(repo, "rev-list", before, "--").split())):
+            print(f"Warning: commit dates are out of order, so this copy has {early} set-aside fix(es) in it.")
+            print("  Its files and `git log` can give them away; say so with the forecast.")
     print("Not seen:")
     print(f"- {others} commits before the cut-off whose message does not say fix; some may be fixes")
     print(f"- {merges} merge commits (the commits they bring in are read), other branches, issues, review comments")

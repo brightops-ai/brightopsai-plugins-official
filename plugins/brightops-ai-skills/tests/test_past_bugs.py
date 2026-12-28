@@ -77,6 +77,18 @@ class TestList(Case):
         commit = next(line for line in self.list().split("\n") if "git worktree add" in line).split()[-1]
         self.assertEqual(self.git("log", "--format=%s", commit).split("\n")[:-1], [f"fix: n{n}" for n in (3, 2, 1, 0)])
 
+    def test_a_set_aside_fix_inside_the_copy_is_said(self) -> None:
+        self.init()
+        for day in (1, 2, 3, 90, 4, 5):
+            self.commit(f"fix: day {day}", when=START + day * DAY)
+        text = self.list()
+        self.assertIn("this copy has 1 set-aside fix(es) in it", text)
+        self.assertNotIn("day 90", text)
+
+    def test_dates_in_order_give_no_warning(self) -> None:
+        self.init(*(f"fix: n{n}" for n in range(50)))
+        self.assertNotIn("Warning", self.list())
+
     def test_same_second_stays_on_one_side(self) -> None:
         self.init("fix: a", "fix: b")
         for name in "cdefgh":
