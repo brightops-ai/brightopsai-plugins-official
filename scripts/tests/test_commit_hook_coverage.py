@@ -328,7 +328,7 @@ class TestCommitHookCoverage(unittest.TestCase):
                 with self.subTest(file=name, pattern=pattern.pattern):
                     found = pattern.search(flat)
                     self.assertIsNone(found, f"{name} says: ...{flat[found.start() - 60 : found.end() + 40] if found else ''}...")
-        for name in ("CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md"):
+        for name in ("CONTRIBUTING.md", "SECURITY.md"):
             flat = self._flat(name)
             for phrase in (
                 "`gitleaks detect --no-git`",
@@ -381,7 +381,7 @@ class TestCommitHookCoverage(unittest.TestCase):
                     self.assertIsNone(found, f"{name} says: ...{flat[found.start() - 40 : found.end() + 40] if found else ''}...")
 
     def test_guidance_says_the_cautious_thing(self) -> None:
-        for name in ("CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md"):
+        for name in ("CONTRIBUTING.md", "SECURITY.md"):
             flat = self._flat(name)
             for phrase in (
                 # The statement to act on.

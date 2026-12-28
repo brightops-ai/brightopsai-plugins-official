@@ -68,7 +68,7 @@ def refusing(rules: list[str], command: str) -> list[str]:
     return [rule for rule in rules if matches(rule, command)]
 
 
-# Every spelling the Guardrails table in CLAUDE.md says is refused, and the
+# Every spelling the table in docs/guardrails.md says is refused, and the
 # probes recorded when the rules were written. `live` marks the ones run
 # against the real matcher for this change.
 REFUSED = (
@@ -190,7 +190,7 @@ ALLOWED = (
 )
 
 
-# The "Known misses" list in CLAUDE.md, as commands. None is matched, and the
+# The "Known misses" list in docs/guardrails.md, as commands. None is matched, and the
 # list says so; a rule that starts catching one should move it to REFUSED and
 # out of the list. Not here: `set` and `export -p`, which no rule could name.
 KNOWN_MISSES = (
@@ -237,7 +237,7 @@ FALSE_POSITIVES = (
 # Refused by the real matcher (Claude Code 2.1.330) and not by the model: it
 # looks past a path in front of the program and past quotes. The permissions
 # documentation says a command run by path is not matched, so this is recorded
-# as observed, and CLAUDE.md does not promise it.
+# as observed, and docs/guardrails.md does not promise it.
 REAL_MATCHER_ONLY = (
     "/usr/bin/git push origin main",
     "/usr/bin/git commit --no-verify",
@@ -330,7 +330,7 @@ class TestBashDenyRules(unittest.TestCase):
                 self.assertNotRegex(rule, r"\*-t( \*)?$")
 
     def test_guardrails_table_describes_the_rules_as_shipped(self) -> None:
-        text = " ".join((ROOT / "CLAUDE.md").read_text(encoding="utf-8").split())
+        text = " ".join((ROOT / "docs" / "guardrails.md").read_text(encoding="utf-8").split())
         for phrase in (
             # What the table says is refused.
             "`main` as its own word, first or after a remote",
@@ -345,7 +345,7 @@ class TestBashDenyRules(unittest.TestCase):
             "a remote or a directory named `main`",
         ):
             with self.subTest(phrase=phrase):
-                self.assertTrue(phrase in text, f"CLAUDE.md (Guardrails) does not say: {phrase}")
+                self.assertTrue(phrase in text, f"docs/guardrails.md does not say: {phrase}")
 
 
 class TestSessionStartCommand(unittest.TestCase):
