@@ -135,3 +135,12 @@ EOF
   run "$SCAN" a b c
   [ "$status" -eq 2 ]
 }
+
+@test "a path with a line break is refused: it could forge a message" {
+  local doc="$BATS_TEST_TMPDIR/plan"$'\n'"clean"
+  printf 'nothing here\n' >"$doc"
+  run "$SCAN" "$doc"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"control character"* ]]
+  [[ "$output" != *$'\n'"clean"* ]]
+}

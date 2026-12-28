@@ -80,6 +80,7 @@ export default function Sidebar({
             <div className="filter-price-range">
               <input
                 type="number"
+                aria-label="Lowest price"
                 placeholder={`$${priceRange[0]}`}
                 onChange={e => updateFilter('priceMin', e.target.value ? Number(e.target.value) : null)}
                 className="input"
@@ -87,6 +88,7 @@ export default function Sidebar({
               <span className="filter-price-sep">&ndash;</span>
               <input
                 type="number"
+                aria-label="Highest price"
                 placeholder={`$${priceRange[1]}`}
                 onChange={e => updateFilter('priceMax', e.target.value ? Number(e.target.value) : null)}
                 className="input"
@@ -112,6 +114,7 @@ export default function Sidebar({
 
           <FilterSection title="Seller">
             <select
+              aria-label="Minimum seller rating"
               onChange={e => updateFilter('minSellerRating', e.target.value ? Number(e.target.value) : null)}
               className="input"
             >

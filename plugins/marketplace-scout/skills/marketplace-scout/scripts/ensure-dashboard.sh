@@ -8,7 +8,8 @@
 #   exit 1  dashboard assets or their package-lock.json missing from the plugin,
 #           an existing target cannot be given a pinned install, or the target
 #           (or its package.json, package-lock.json or node_modules) is a
-#           symlink or not the kind of entry it should be
+#           symlink or not the kind of entry it should be, or its path holds
+#           a control character
 #   exit 2  CLAUDE_PLUGIN_DATA or CLAUDE_PLUGIN_ROOT unset
 #   exit 3  leftover ./dashboard or ./data in cwd; prints an mv instruction
 #   exit 4  `npm ci` failed, or a file could not be written into the target;
@@ -47,6 +48,11 @@ if [[ -z "${CLAUDE_PLUGIN_DATA:-}" || -z "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
 fi
 
 TARGET="${1:-$CLAUDE_PLUGIN_DATA/dashboard}"
+# Paths are printed for the agent to read: a line break in one could forge a message.
+if [[ "$TARGET$CLAUDE_PLUGIN_DATA" == *[[:cntrl:]]* ]]; then
+  echo "ensure-dashboard.sh: the path of the dashboard holds a control character; refusing to use it." >&2
+  exit 1
+fi
 # Name the entry itself, not what it leads to: a path ending in "/" or "/."
 # is resolved through a symlink, so "link/" would pass every check below
 # while "link" is refused.
@@ -207,12 +213,12 @@ changed_race() {
 SHIPPED_PACKAGE_JSON=(
   a05ee697d8e0fca325b04fa52394107f9cb7c41b6b6fa048f623d82a5a63692a # first dashboard, no zod
   af4034f20c141a3ee71815d845bbbeedd3680dd9df8b9599513bccae1fda0f13 # dashboard v2 through 1.3.0
-  92ddf9f8456912b1291c0024657fc461dd8cffa699f6c62c0bbe17880c15875f # 1.3.1 through 1.3.3
+  92ddf9f8456912b1291c0024657fc461dd8cffa699f6c62c0bbe17880c15875f # 1.3.1 through 1.3.4
 )
 SHIPPED_PACKAGE_LOCK=(
   a61d5d64d39e7cf607a268013a012382626a83f5d8f210de63df704e23b11a82 # 1.3.0
   0f932b65f853789be515ace4bfc3eb085ba97d78454b2116a68c6858e87b1bad # 1.3.1
-  8fa2e72bab7160fd326205a1f517495f2e565e6548ba49b69a12780978621c2a # 1.3.2 and 1.3.3
+  8fa2e72bab7160fd326205a1f517495f2e565e6548ba49b69a12780978621c2a # 1.3.2 through 1.3.4
 )
 
 have_sha256() {

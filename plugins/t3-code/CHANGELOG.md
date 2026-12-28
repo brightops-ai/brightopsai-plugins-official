@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+### Fixed
+
+- `1password-secrets`: the shell profile example exported an empty
+  `OP_SERVICE_ACCOUNT_TOKEN` when the keychain had no token. It now exports
+  only a token that was read.
+
 ## [0.1.0] - 2026-11-21
 
 ### Added

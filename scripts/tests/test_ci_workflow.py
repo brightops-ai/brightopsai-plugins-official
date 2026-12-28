@@ -17,6 +17,8 @@ REQUIRED_COMMANDS = (
     "plugins/brightops-ai-skills/tests/run.sh --unit",
     "gitleaks detect --no-git --config .gitleaks.toml --redact",
     "plugins/brightops-ai-skills/evals/check-index.sh",
+    "node scripts/check-dashboard.mjs",
+    "shellcheck --include=SC2314,SC2315",
 )
 
 

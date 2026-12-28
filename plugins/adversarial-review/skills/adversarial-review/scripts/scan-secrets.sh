@@ -11,7 +11,7 @@
 #           whether the document is confidential, so stderr carries a WARNING
 #           telling the agent to confirm the file and destination with the user
 #   exit 1  hit(s) found — print each finding, then: BLOCKED: do not upload
-#   exit 2  usage / not a file / gitleaks crashed
+#   exit 2  usage / not a file / a control character in the path / gitleaks crashed
 #
 # Finding lines look like:
 #   rule: <id>  file: <path>  line: <n>
@@ -50,6 +50,11 @@ fi
 
 FILE=$1
 ORIGIN=${2:-$1}
+# Both are printed for the agent to read: a line break could forge a message.
+if [[ "$FILE$ORIGIN" == *[[:cntrl:]]* ]]; then
+  echo "scan-secrets.sh: the path holds a control character; refusing. Rename the file or its directory." >&2
+  exit 2
+fi
 if [[ ! -f "$FILE" ]]; then
   echo "scan-secrets.sh: not a file: $FILE" >&2
   exit 2

@@ -97,7 +97,7 @@ assert_no_staging_left() {
   grep -qx 'lockfile=present' "$NPM_LOG"
   # npm runs in a staging directory beside the target, never in the target.
   grep -q "^cwd=.*/\.dashboard-staging\.[^/]*/dashboard\$" "$NPM_LOG"
-  ! grep -qx "cwd=$CLAUDE_PLUGIN_DATA/dashboard" "$NPM_LOG"
+  [ "$(grep -cx "cwd=$CLAUDE_PLUGIN_DATA/dashboard" "$NPM_LOG")" -eq 0 ]
 
   [ -f "$CLAUDE_PLUGIN_DATA/dashboard/node_modules/complete" ]
   [ -f "$CLAUDE_PLUGIN_DATA/dashboard/package-lock.json" ]
@@ -1333,4 +1333,14 @@ STUB
 
   run env -u CLAUDE_PLUGIN_ROOT "$SCRIPT"
   [ "$status" -eq 2 ]
+}
+
+@test "a data directory with a line break in its path is refused and nothing is made" {
+  export CLAUDE_PLUGIN_DATA="$BATS_TEST_TMPDIR/data"$'\n'"dashboard ready at x"
+  mkdir -p "$CLAUDE_PLUGIN_DATA"
+  run "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"control character"* ]]
+  [[ "$output" != *$'\n'"dashboard ready"* ]]
+  [ -z "$(ls -A "$CLAUDE_PLUGIN_DATA")" ]
 }

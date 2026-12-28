@@ -371,7 +371,7 @@ class TestSessionStartCommand(unittest.TestCase):
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(home),
-            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_GLOBAL": os.environ["GIT_CONFIG_GLOBAL"],
             "GIT_CONFIG_NOSYSTEM": "1",
             "MARKER": str(self.marker),
         }

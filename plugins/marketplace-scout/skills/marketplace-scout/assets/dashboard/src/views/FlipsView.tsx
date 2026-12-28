@@ -161,6 +161,7 @@ export default function FlipsView({ listings, onSelect }: FlipsViewProps) {
                       rel="noopener noreferrer"
                       onClick={e => e.stopPropagation()}
                       className="btn link-btn"
+                      aria-label={`Open the listing: ${l.title}`}
                     >
                       <ArrowSquareOut size={11} />
                     </a>

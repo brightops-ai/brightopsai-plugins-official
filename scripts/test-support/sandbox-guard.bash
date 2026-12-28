@@ -487,6 +487,9 @@ claude_sandbox_enter_untraced() {
   : > "$sandbox/home/.zshrc"
 
   export HOME="$sandbox/home"
+  # No background maintenance in a test repository; see sandbox_guard.py.
+  export GIT_CONFIG_GLOBAL="$sandbox/gitconfig"
+  printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n' >"$GIT_CONFIG_GLOBAL"
   export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
   export CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-$sandbox/plugin-data}"
   export SPAWN_SESSIONS_DIR="${SPAWN_SESSIONS_DIR:-$CLAUDE_CONFIG_DIR/sessions}"

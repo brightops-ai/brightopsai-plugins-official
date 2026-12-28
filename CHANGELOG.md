@@ -11,8 +11,20 @@ rather than numbered.
 
 ## [Unreleased]
 
+### Added
+
+- Checks for the causes of past bugs, in CI and in the `verify` skill:
+  `scripts/tests/test_script_contract.py` (every shipped shell script with
+  each program it calls missing or failing, in oddly named and linked
+  folders), `scripts/tests/test_skill_text.py` (the commands skills give to
+  agents), `scripts/check-dashboard.mjs` (build, lint and tests of the
+  marketplace-scout dashboard), and matrices in two plugins' own tests. See
+  `docs/past-bug-checks.md`.
+
 ### Changed
 
+- The Shellcheck step of CI also reads `.githooks/`, and refuses a `!` line
+  in a bats file that cannot fail its test. Six such lines are fixed.
 - `Gemini review gate` (`scripts/gemini_gate.py`,
   `.github/workflows/gemini-gate.yml`): no longer posts `/gemini review`,
   which Gemini ignores from bot accounts, and no longer leaves the check
@@ -30,6 +42,11 @@ rather than numbered.
 
 ### Fixed
 
+- `scripts/evict-plugin-cache.sh` refuses (exit 2) a config directory whose
+  path holds a control character: a line break in it could forge a message.
+- The test sandbox gives git a configuration without background maintenance.
+  It removed files while a test copied or deleted its repository, which failed
+  now and then.
 - `scripts/install-hooks.sh` reports the hooks active only when both
   `.githooks/pre-commit` and `.githooks/pre-merge-commit` exist and are
   executable, and the hooks directory git itself reports is `.githooks`. With

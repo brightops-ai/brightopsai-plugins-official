@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-28
+
+### Fixed
+
+- `snapshot-document.sh` and `scan-secrets.sh` refuse a path that holds a
+  control character (exit 2). Both print the path, so a line break in a file
+  or folder name could forge a line such as `UNCHANGED:`.
+- `snapshot-document.sh create` leaves no empty directory behind when it
+  fails before the copy.
+
 ## [1.5.0] - 2026-11-22
 
 ### Added

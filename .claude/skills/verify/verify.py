@@ -370,12 +370,22 @@ def ci_steps(text: str) -> tuple[list[dict], dict[str, str]]:
     return steps, values
 
 
+def dashboard_packages(run: Run) -> None:
+    """Into npm's cache, before any code of this repository runs: that code never has network."""
+    folder = run.tmp / "download"
+    folder.mkdir()
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy(run.tree / "plugins/marketplace-scout/skills/marketplace-scout/assets/dashboard" / name, folder)
+    run.call("npm", "ci", "--ignore-scripts", cwd=folder, box="fetch")
+
+
 def tools(run: Run, python: str) -> None:
-    """bats and shellcheck, pinned, and CI's Python, in the run's own folder."""
+    """bats and shellcheck, pinned, CI's Python and the dashboard's packages, in the run's own folder."""
     wanted = [["npm", "install", "--ignore-scripts", "--prefix", run.tmp / "npm", f"bats@{TOOLS['bats']}"]]
     wanted += [["uv", "venv", "-q", "--no-project", "--python", python, run.tmp / "venv"]]
     for command in wanted:
         run.call(*command, box="fetch")
+    dashboard_packages(run)
     pin = f"shellcheck-py=={TOOLS['shellcheck-py']}"
     run.call("uv", "pip", "install", "-q", "--python", run.tmp / "venv", pin, box="fetch")
     (run.bin / "bats").symlink_to(run.tmp / "npm/node_modules/.bin/bats")
@@ -593,10 +603,6 @@ def serve(run: Run, name: str, command: list, cwd: Path, port: int, env: dict | 
 
 def download(run: Run, cache: dict[str, Path]) -> str:
     """Packages, before any plugin code runs: that code never has network. No install script runs either."""
-    folder = run.tmp / "download"
-    folder.mkdir()
-    for name in ("package.json", "package-lock.json"):
-        shutil.copy(run.tree / "plugins/marketplace-scout/skills/marketplace-scout/assets/dashboard" / name, folder)
     # uv keeps one environment per script path, so each run makes a new one: drop those of earlier runs.
     for old in (run.cache / "uv/environments-v2").glob("audit-print-*"):
         if time.time() - old.stat().st_mtime > 3600:
@@ -604,8 +610,8 @@ def download(run: Run, cache: dict[str, Path]) -> str:
     script = run.inside(cache["print-audit"]) / "skills/print-audit/scripts/audit_print.py"
     with ThreadPoolExecutor(2) as pool:
         jobs = [
-            pool.submit(run.call, "npm", "ci", "--ignore-scripts", cwd=folder, box="fetch"),
-            pool.submit(run.call, "uv", "sync", "-q", "--no-build", "--compile-bytecode", "--script", script, cwd=folder, box="fetch"),
+            pool.submit(dashboard_packages, run),
+            pool.submit(run.call, "uv", "sync", "-q", "--no-build", "--compile-bytecode", "--script", script, cwd=run.tmp, box="fetch"),
         ]
         for job in jobs:
             job.result()

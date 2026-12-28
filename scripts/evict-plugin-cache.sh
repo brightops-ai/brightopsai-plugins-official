@@ -21,7 +21,8 @@
 # Runs on macOS (bash 3.2) and Linux.
 #
 # Exit status: 0 evicted, dry run, or nothing there; 1 refused; 2 bad arguments
-# (wrong count, empty, or not a plugin slug and a SemVer 2.0.0 version).
+# (wrong count, empty, or not a plugin slug and a SemVer 2.0.0 version) or a
+# control character in the config directory's path.
 
 set -euo pipefail
 
@@ -108,6 +109,11 @@ if [[ ! "$version" =~ $version_re ]]; then
 fi
 
 config_dir="${CLAUDE_CONFIG_DIR:-${HOME:?evict-plugin-cache: HOME is not set}/.claude}"
+# Printed below as part of a path: a line break in it could forge a message.
+if [[ "$config_dir" == *[[:cntrl:]]* ]]; then
+  echo "evict-plugin-cache: the path of the config directory holds a control character. Refusing." >&2
+  exit 2
+fi
 cache_root="$config_dir/plugins/cache/$MARKETPLACE"
 target="$cache_root/$plugin/$version"
 

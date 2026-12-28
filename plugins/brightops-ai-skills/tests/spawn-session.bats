@@ -246,8 +246,10 @@ teardown() {
   [ "$status" -eq 2 ]
 
   # Neither the requested name nor the mangled one exists.
-  ! ts has-session -t "=zz.spawn.dots" 2>/dev/null
-  ! ts has-session -t "=zz_spawn_dots" 2>/dev/null
+  run ts has-session -t "=zz.spawn.dots"
+  [ "$status" -ne 0 ]
+  run ts has-session -t "=zz_spawn_dots"
+  [ "$status" -ne 0 ]
 }
 
 # bats test_tags=live
@@ -260,7 +262,8 @@ teardown() {
   [[ "$output" == *"zz-spawn-dry"* ]]
   [[ "$output" == *"--dangerously-skip-permissions"* ]]
 
-  ! ts has-session -t "=zz-spawn-dry" 2>/dev/null
+  run ts has-session -t "=zz-spawn-dry"
+  [ "$status" -ne 0 ]
 }
 
 # bats test_tags=live
@@ -819,7 +822,8 @@ Quick safety check: Is this a project you created or one you trust?
   run spawn_hs "zz-spawn-absent" --dir /tmp --timeout 5 --resume
   [ "$status" -eq 2 ]
   [[ "$output" == *"no session"* ]]
-  ! ts has-session -t "=zz-spawn-absent" 2>/dev/null
+  run ts has-session -t "=zz-spawn-absent"
+  [ "$status" -ne 0 ]
 }
 
 @test "trust_grantable refuses the home directory, where trust is never persisted" {

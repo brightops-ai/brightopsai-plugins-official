@@ -350,6 +350,22 @@ throwaway repository and the eviction specs run in a temp
 python3 -m unittest discover -s scripts/tests -t scripts
 ```
 
+`test_script_contract.py` and `test_skill_text.py` need `shellcheck` and take
+about a minute. A new shell script needs a row in the first one's `SCENARIOS`,
+or one in `NOT_COVERED` with the reason.
+
+### marketplace-scout dashboard (Node 22 or later)
+
+Builds, lints and tests the dashboard in a temporary copy, with the packages
+its lockfile pins:
+
+```bash
+node scripts/check-dashboard.mjs
+```
+
+Which cause of past bugs each check covers:
+[docs/past-bug-checks.md](docs/past-bug-checks.md).
+
 ### Evals (manual)
 
 Behavioural evals for `improve-prompt` cost tokens and are not a CI or
@@ -369,8 +385,8 @@ run `evals/run.sh`.
 
 The packaging gate is `.github/workflows/ci.yml`. It runs on pull
 requests and pushes to `main`: plugin validate, the marketplace
-consistency check, unit tests, shellcheck, a gitleaks tree scan, and
-eval index completeness. Behavioural evals (`evals/run.sh`) stay manual.
+consistency check, unit tests, shellcheck, the dashboard check, a gitleaks
+tree scan, and eval index completeness. Behavioural evals (`evals/run.sh`) stay manual.
 
 A repository ruleset makes `Packaging gates` and `Gemini review gate`
 required on `main`, and requires every review conversation to be resolved.
