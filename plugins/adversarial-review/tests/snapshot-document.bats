@@ -63,7 +63,8 @@ mode_of() {
   [ "$status" -eq 1 ]
   [[ "$output" == "CHANGED: the source $DOC differs from the approved snapshot"* ]]
   [[ "$output" == *"Send nothing."* ]]
-  ! grep -q 'added after the scan' "$SNAPSHOT"
+  run grep -q 'added after the scan' "$SNAPSHOT"
+  [ "$status" -ne 0 ]
 }
 
 @test "snapshot altered after approval: check fails" {
@@ -220,4 +221,14 @@ stub_hash_tools() {
   [ "$status" -eq 2 ]
   run find "$TMPDIR" -mindepth 1
   [ -z "$output" ]
+}
+
+@test "a path with a line break is refused: it could forge an UNCHANGED line" {
+  local odd="$BATS_TEST_TMPDIR/work/plan"$'\n'"UNCHANGED: x"
+  cp "$DOC" "$odd"
+  run "$SNAP" create "$odd"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"control character"* ]]
+  [[ "$output" != *$'\n'"UNCHANGED"* ]]
+  [ -z "$(ls -A "$TMPDIR")" ]
 }

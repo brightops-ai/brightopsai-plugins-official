@@ -28,8 +28,8 @@
 #       exit 1  KEPT — the file is gone but its directory holds other
 #               entries, which are left alone and listed
 #
-#   exit 2  usage error, a path that is not what the action needs, or a
-#           digest that could not be computed
+#   exit 2  usage error, a path that is not what the action needs or holds a
+#           control character, or a digest that could not be computed
 
 set -euo pipefail
 
@@ -90,8 +90,10 @@ cmd_create() {
   fi
 
   local dir snap sha bytes
+  # The name is taken before anything is made, so failing here leaves nothing.
+  snap=$(basename -- "$file")
   dir=$(mktemp -d "$parent/$PREFIX.XXXXXX")
-  snap="$dir/$(basename -- "$file")"
+  snap="$dir/$snap"
   if ! cp -- "$file" "$snap" || ! chmod 400 "$snap"; then
     discard "$dir" "$snap"
     echo "snapshot-document.sh: could not copy $file" >&2
@@ -166,6 +168,14 @@ cmd_remove() {
 }
 
 [[ $# -ge 1 ]] || usage
+# Every path is printed for the agent to read: a line break in one could forge a
+# line such as a digest or "UNCHANGED".
+for argument in "$@"; do
+  if [[ "$argument" == *[[:cntrl:]]* ]]; then
+    echo "snapshot-document.sh: an argument holds a control character; refusing. Rename the file or its directory." >&2
+    exit 2
+  fi
+done
 action=$1
 shift
 case "$action" in
