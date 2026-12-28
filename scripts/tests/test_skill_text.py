@@ -179,7 +179,7 @@ def refused_skill_findings(text: str, person_only: set[str]) -> list[str]:
 
 
 def description_findings(text: str) -> list[str]:
-    """CLAUDE.md, Conventions: what Claude matches on, or a label for a person's menu."""
+    """CONTRIBUTING.md, Conventions: what Claude matches on, or a label for a person's menu."""
     head = frontmatter(text)
     found = re.search(r"^description: *(?:[>|]-?\n)?((?:.*)(?:\n[ \t]+.*)*)", head, re.M)
     value = " ".join(found[1].split()) if found else ""
