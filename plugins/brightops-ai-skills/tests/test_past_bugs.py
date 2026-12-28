@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/quality/past-bug-checks/scripts/past_bugs.py"
 DAY = 86400
@@ -159,7 +160,8 @@ class TestList(Case):
                 self.assertFalse(path.exists())
         (self.repo / ".gitignore").write_text("*.jsonl\n", encoding="utf-8")
         self.ledger = self.repo / "l.jsonl"
-        self.list()
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.root / "other")}):
+            self.list()
 
 
 class TestTally(Case):

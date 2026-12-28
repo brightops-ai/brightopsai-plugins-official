@@ -72,8 +72,12 @@ def check_out(repo: Path, out: Path) -> Path:
     if not out.parent.is_dir():
         raise Refused(f"the folder {clean(str(out.parent))} does not exist")
     if out.is_relative_to(top):
-        ignored = subprocess.run(["git", "-C", str(top), "check-ignore", "-q", str(out)], capture_output=True, check=False)
-        if ".git" in out.relative_to(top).parts or ignored.returncode:
+        try:
+            git(top, "check-ignore", "-q", "--", str(out))
+            ignored = ".git" not in out.relative_to(top).parts
+        except Refused:
+            ignored = False
+        if not ignored:
             raise Refused("the ledger would be inside the repository; give a path outside it or one git ignores")
     return out
 
