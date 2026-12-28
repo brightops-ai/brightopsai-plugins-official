@@ -148,7 +148,8 @@ Never print a token or a resolved value, and never put one in a command line. Ch
 - **Terminals outside T3 Code** can read the token from the keychain in the shell profile:
 
   ```bash
-  export OP_SERVICE_ACCOUNT_TOKEN="$(security find-generic-password -a "$USER" -s op_service_account -w 2>/dev/null)"
+  OP_SERVICE_ACCOUNT_TOKEN="$(security find-generic-password -a "$USER" -s op_service_account -w 2>/dev/null)" &&
+    export OP_SERVICE_ACCOUNT_TOKEN
   ```
 
 ## Diagnosing
