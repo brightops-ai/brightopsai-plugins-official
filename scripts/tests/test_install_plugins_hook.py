@@ -680,7 +680,7 @@ class TestInstallPluginsHook(unittest.TestCase):
         self.env = {
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "HOME": str(home),
-            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_GLOBAL": os.environ["GIT_CONFIG_GLOBAL"],
             "GIT_CONFIG_NOSYSTEM": "1",
             "STUB_CALLS": str(self.calls),
             "STUB_LISTING": str(self.listing),

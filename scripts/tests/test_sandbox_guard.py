@@ -987,6 +987,37 @@ class TestBashGuard(_DecoyNeverCreated):
         self.assertIn("a\\\\nb", result.stderr)
 
 
+class TestRepositoriesStayStill(unittest.TestCase):
+    """No repository a test makes may start background maintenance.
+
+    git starts it after a commit, and it creates and removes lock files while
+    the test copies or deletes the repository.
+    """
+
+    def test_a_commit_in_a_test_starts_no_maintenance(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": folder,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.environ["GIT_CONFIG_GLOBAL"],
+                "GIT_TRACE": "1",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=folder, env=env, check=True, capture_output=True)
+            who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            done = subprocess.run(["git", *who, "commit", "-q", "--allow-empty", "-m", "x"],
+                                  cwd=folder, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("commit", done.stderr, "git printed no trace, so this proves nothing")
+        self.assertNotRegex(done.stderr, r"run_command: .*(maintenance|gc) ")
+
+    def test_no_test_replaces_the_quiet_git_configuration_with_an_empty_one(self) -> None:
+        empty = re.compile(r"GIT_CONFIG_GLOBAL[\"']?\s*[:=]\s*[\"']?(os\.devnull|/dev/null)")
+        files = [p for kind in ("*.py", "*.bats", "*.bash") for p in ROOT.glob(f"scripts/**/{kind}")]
+        files += [p for kind in ("*.py", "*.bats", "*.bash") for p in ROOT.glob(f"plugins/*/**/tests/**/{kind}")]
+        found = [str(p.relative_to(ROOT)) for p in files if empty.search(p.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [], "pass on os.environ['GIT_CONFIG_GLOBAL'], which the guard sets")
+
+
 class TestEverySuiteIsGuarded(_DecoyNeverCreated):
     """Each real suite, started with a variable aimed at the decoy, must refuse."""
 

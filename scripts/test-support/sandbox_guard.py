@@ -79,6 +79,9 @@ class SandboxRefusal(RuntimeError):
     """A guarded variable would let a test reach outside the temp directory."""
 
 
+QUIET_GIT = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
+
+
 def one_line(text: str) -> str:
     """The text on one line, with every control character written out.
 
@@ -303,6 +306,12 @@ def install() -> None:
         return os.environ[name]
 
     os.environ["HOME"] = home
+    # After a commit git may start maintenance in the background. It then creates and removes files
+    # in a repository that a test is copying or deleting. No test repository may start it. A test that
+    # builds its own environment passes this variable on instead of naming an empty file.
+    os.environ["GIT_CONFIG_GLOBAL"] = os.path.join(sandbox, "gitconfig")
+    with open(os.environ["GIT_CONFIG_GLOBAL"], "w", encoding="utf-8") as config_file:
+        config_file.write(QUIET_GIT)
     config = default("CLAUDE_CONFIG_DIR", os.path.join(home, ".claude"))
     default("CLAUDE_PLUGIN_DATA", os.path.join(sandbox, "plugin-data"))
     default("SPAWN_SESSIONS_DIR", os.path.join(config, "sessions"))
