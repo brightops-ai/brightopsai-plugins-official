@@ -120,9 +120,6 @@ See [plugins/print-audit/README.md](plugins/print-audit/README.md).
 Human checklist (skill vs plugin, `skills` array, version pin, tests, packaging
 gates): [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Agent conventions (description shape, `dream` scheduling exception, word cap,
-`${CLAUDE_PLUGIN_DATA}`): [CLAUDE.md](CLAUDE.md).
-
 ## License
 
 This project is licensed under the [MIT License](LICENSE).

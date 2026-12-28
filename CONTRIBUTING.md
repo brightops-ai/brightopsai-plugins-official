@@ -1,9 +1,7 @@
 # Contributing
 
 This file is the human checklist for changing this marketplace. The root
-[README](README.md) is the user catalog (install, plugin table). Agent
-conventions — description shape, the `dream` scheduling exception, the
-SKILL.md word cap, `${CLAUDE_PLUGIN_DATA}` — live in [CLAUDE.md](CLAUDE.md).
+[README](README.md) is the user catalog (install, plugin table).
 Vulnerability reporting is in [SECURITY.md](SECURITY.md).
 
 ## Skill vs plugin
@@ -35,6 +33,32 @@ a skill that is mostly a procedure.
    on the entry — `plugin.json` is the pin).
 6. Add a row to the root README plugin table and a Plugin Details pointer
    at `plugins/<name>/README.md`.
+
+## Skill conventions
+
+- SKILL.md frontmatter `description` depends on how the skill is invoked:
+  - Model-invocable (no `disable-model-invocation`): third person carrying trigger phrases — "This
+    skill should be used when the user asks to..." The trigger list exists to drive model matching.
+  - User-invoked (`disable-model-invocation: true`): a single short line. The model cannot invoke
+    the skill, so the description is only a picker label and a trigger list is dead weight.
+  - **Exception — a skill meant to run on a schedule must not set the flag.**
+    `disable-model-invocation` also prevents a scheduled task from firing the skill (Claude Code
+    v2.1.196+), so a scheduled routine would fire and do nothing, reporting no error. `dream` is
+    the case in this repo: it is person-driven but omits the flag and carries a trigger-phrase
+    description deliberately. Do not "correct" it to match the other skills.
+  - **Exception — `blast-radius-audit` and `print-audit` are model-invocable and portable on purpose.**
+    They are meant to be run by any agent, including spawned and delegated ones, and to work
+    when their skill folders are copied or symlinked into another agent's skills directory.
+    Their frontmatter therefore carries only Agent Skills standard fields (`name`, `description`,
+    `compatibility`): no `disable-model-invocation`, `argument-hint` or other Claude
+    Code-only keys, and their bodies name no Claude-specific tool or `${CLAUDE_*}`
+    variable.
+- SKILL.md body uses imperative form, not second person
+- Keep SKILL.md under ~2,000 words; move detailed content to references/
+- No duplication between SKILL.md body and reference files
+- Never store user data inside a plugin directory; it is orphaned by the next
+  version bump. Use `${CLAUDE_PLUGIN_DATA}`, which survives updates (but is
+  removed when the plugin is uninstalled from all scopes)
 
 ## Categorised skills and the `skills` array
 
@@ -163,7 +187,7 @@ shaped like the CLI's output, the hook warns and installs nothing. It never upda
 the installed version to stderr. A plugin it installs loads in the next
 session, or after `/reload-plugins`. The plugin cannot be pinned, so
 `.claude/settings.json` turns off auto-update for its marketplace; what
-that does and does not prevent is in [CLAUDE.md](CLAUDE.md) (Guardrails).
+that does and does not prevent is in [docs/guardrails.md](docs/guardrails.md).
 Update on purpose with
 `claude plugin update mattpocock-skills@claude-plugins-official`.
 
@@ -180,7 +204,7 @@ not see. It runs `gitleaks detect --no-git`, which scans the files in the
 tree it checks out, not history: the tree of each pull request and of `main`
 after a push. It catches a value that is still in those files, and does not
 catch one that a commit added and a later commit removed. Identifier and credential rules are in
-[CLAUDE.md](CLAUDE.md) (Secret scanning) and [SECURITY.md](SECURITY.md).
+[`.gitleaks.toml`](.gitleaks.toml) and [SECURITY.md](SECURITY.md).
 Never write a literal maintainer home or workspace path; use
 `<workspace>`, `<project-root>`. Example credentials must look fake
 (`sk_test_REPLACE_ME`).
