@@ -46,7 +46,8 @@ a skill that is mostly a procedure.
     v2.1.196+), so a scheduled routine would fire and do nothing, reporting no error. `dream` is
     the case in this repo: it is person-driven but omits the flag and carries a trigger-phrase
     description deliberately. Do not "correct" it to match the other skills.
-  - **Exception — `blast-radius-audit` and `print-audit` are model-invocable and portable on purpose.**
+  - **Exception — `blast-radius-audit`, `agent-ready`, `past-bug-checks` and `print-audit` are
+    model-invocable and portable on purpose.**
     They are meant to be run by any agent, including spawned and delegated ones, and to work
     when their skill folders are copied or symlinked into another agent's skills directory.
     Their frontmatter therefore carries only Agent Skills standard fields (`name`, `description`,
@@ -305,14 +306,15 @@ plugins/brightops-ai-skills/tests/run.sh --unit
 plugins/brightops-ai-skills/tests/run.sh
 ```
 
-### blast-radius-audit collector (Python unittest, stdlib only)
+### blast-radius-audit and past-bug-checks scripts (Python unittest, stdlib only)
 
-Builds a throwaway repository and a throwaway home directory with planted
-hazards, then asserts the leads and that no planted secret reaches the
+The tests of `past_bugs.py` build throwaway repositories with invented fixes.
+The rest is about the collector. It builds a throwaway repository and a
+throwaway home directory with planted hazards, then asserts the leads and that no planted secret reaches the
 output. It never reads the real home directory. It also asserts the split
 between the two parts: every lead belongs to one, the parts add up to the
-whole, and a one-part run touches nothing that belongs to the other. Needs
-`git`.
+whole, and a one-part run touches nothing that belongs to the other. Both
+need `git`.
 
 ```bash
 cd plugins/brightops-ai-skills && python3 -m unittest discover -s tests -t .
@@ -435,7 +437,8 @@ empty temp directory.
 - [ ] dream unittest and `plugins/brightops-ai-skills/tests/run.sh --unit`
       pass; full bats when the change needs the live tmux specs
 - [ ] `blast-radius-audit` collector unittest passes when that skill's
-      `scripts/` changed; any new output path is covered by the leak test
+      `scripts/` changed; any new output path is covered by the leak test.
+      The same command covers the script of `past-bug-checks`
 - [ ] `python3 -m unittest discover -s scripts/tests -t scripts` when the
       marketplace checker, a hook in `.githooks/`, a `scripts/*.sh` file,
       `.claude/settings.json` or `.claude/hooks/install-plugins.sh` changed

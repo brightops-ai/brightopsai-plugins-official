@@ -46,7 +46,7 @@ Authoritative project docs live in [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.m
   - Body uses imperative form, stays under ~2,000 words, and avoids duplicating content placed in `references/`.
   - Frontmatter `description` matches invocation mode: third-person trigger phrases when model-invocable; single short picker line when `disable-model-invocation: true`.
   - **Do NOT flag `dream` (`plugins/brightops-ai-skills/skills/memory/dream/SKILL.md`):** it intentionally omits `disable-model-invocation` and keeps trigger phrases because setting that flag breaks scheduled runs in Claude Code v2.1.196+.
-  - **Enforce `blast-radius-audit` portability (`plugins/brightops-ai-skills/skills/safety/blast-radius-audit/SKILL.md`):** it intentionally uses only standard Agent Skills frontmatter (`name`, `description`, `compatibility`) and avoids Claude-only frontmatter keys, tool names, or `${CLAUDE_*}` variables so the folder works across agents. Flag regressions that introduce Claude-specific coupling.
+  - **Enforce the portability of `blast-radius-audit` (`plugins/brightops-ai-skills/skills/safety/`), `agent-ready` and `past-bug-checks` (`plugins/brightops-ai-skills/skills/quality/`):** each `SKILL.md` intentionally uses only standard Agent Skills frontmatter (`name`, `description`, `compatibility`) and avoids Claude-only frontmatter keys, tool names, or `${CLAUDE_*}` variables so its folder works across agents. Flag regressions that introduce Claude-specific coupling.
 
 ## 4. Shell, Python & Dashboard Implementation Idioms
 

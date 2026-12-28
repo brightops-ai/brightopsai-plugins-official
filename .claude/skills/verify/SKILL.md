@@ -80,6 +80,7 @@ next to CI's. When a step passes here and fails in CI, compare those first.
 | secret scan, document snapshot | adversarial-review blocks a planted key and notices an edited document |
 | dream | finds Claude Code's memory folder, digests invented sessions, repairs and restores a memory |
 | blast-radius collector | reports planted hazards and prints no password |
+| past bugs | sets the newest fix aside without its title, refuses an unfilled list, counts the two groups apart |
 | spawn-session plan | dry run only: right command, trust read, unsafe calls refused |
 | t3 reference sync, t3 restart | on an invented settings file; restart is a dry run with stand-in apps |
 | cache eviction | refuses bad and linked targets, then deletes one version |

@@ -1,8 +1,8 @@
 {
   "name": "brightops-ai-skills",
   "displayName": "BrightOps AI Skills",
-  "version": "1.6.0",
-  "description": "BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, and auditing a repo and dev setup for agent blast radius.",
+  "version": "1.7.0",
+  "description": "BrightOps AI workflow skills for Claude Code: prompt shaping from rough input, scheduled memory consolidation over past sessions, spawning verified Claude Code sessions with a starter brief, auditing a repo and dev setup for agent blast radius, making a repo ready for agents, and turning past bugs into CI checks.",
   "author": {
     "name": "BrightOps AI"
   },
@@ -21,7 +21,10 @@
     "sessions",
     "orchestration",
     "safety",
-    "audit"
+    "audit",
+    "ci",
+    "verification",
+    "regressions"
   ],
   "skills": [
     "./skills/prompting/improve-prompt",
@@ -31,6 +34,8 @@
     "./skills/analysis/session-analysis",
     "./skills/notifications/send-result",
     "./skills/sessions/spawn-session",
-    "./skills/safety/blast-radius-audit"
+    "./skills/safety/blast-radius-audit",
+    "./skills/quality/agent-ready",
+    "./skills/quality/past-bug-checks"
   ]
 }
