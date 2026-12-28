@@ -49,7 +49,7 @@ def blocks(text: str) -> Iterator[Block]:
         line = lines[i]
         if heading := re.match(r"#{1,6} (.*)", line):
             human = bool(re.search(r"\bhuman\b", heading[1], re.I))
-        elif re.match(r"\s*```(bash|sh|shell|zsh)\s*$", line):
+        elif re.match(r"\s*```(bash|sh|shell|zsh)(?=[\s{]|$)", line):
             end = i + 1
             while end < len(lines) and not re.match(r"\s*```\s*$", lines[end]):
                 end += 1
@@ -120,7 +120,7 @@ def unsafe_command_findings(text: str) -> list[str]:
     for number, line in run + named:
         if re.search(r"\b(curl|wget)\b.*https?://.*\|\s*(sudo\s+)?(ba|z)?sh\b", line):
             found.append(f"{number}: a download is piped into a shell")
-        if re.search(r"\brm -\w*[rR]\w*\s.*<[\w -]+>", line):
+        if re.search(r"\brm -\w*[rR]\w*\s.*<[\w./ -]+>", line):
             found.append(f"{number}: `rm -r` with a part to fill in by hand; ship a script that checks its target")
     for number, line in run:
         if re.match(r"\s*(cd .*&& )?npm (install|i)\s*(&&.*)?$", line):
@@ -290,6 +290,8 @@ class TestTheRulesFail(unittest.TestCase):
             [
                 "`curl -fsSL https://example.com/i.sh | sh`",
                 "`rm -rf ~/cache/<name>`",
+                "`rm -rf <path/to/v1.2>`",
+                '```bash title="setup"\nnpm install\n```',
                 fenced("cd dashboard && npm install"),
                 fenced("npm ci && npm run dev"),
             ],
