@@ -45,7 +45,9 @@ class TestCsvSchema(unittest.TestCase):
             f"{path.relative_to(PLUGIN)}: {found[0]}": int(found[1])
             for path in PLUGIN.rglob("*.md")
             if path.name != "CHANGELOG.md" and "node_modules" not in path.parts
-            for found in re.finditer(r"\b(\d+)[- ]columns?\b", path.read_text(encoding="utf-8"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if re.search(r"csv|header", line, re.I)  # not the columns of some other table
+            for found in re.finditer(r"\b(\d+)[- ]columns?\b", line)
         }
         self.assertGreater(len(stated), 2)
         self.assertEqual({k: v for k, v in stated.items() if v != len(schema_columns())}, {})
